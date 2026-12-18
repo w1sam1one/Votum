@@ -1,4 +1,4 @@
-# VOTUM – arkitekturbeslut (v0.3)
+# VOTUM – arkitekturbeslut (v0.4)
 
 Datum: 2026-12-18. Status: förslag, gäller tills Wisam ändrar dem.
 
@@ -79,7 +79,7 @@ Varje VM: Debian 13, UEFI med Secure Boot, virtuell TPM 2.0. Kod skrivs och bygg
 ## B7. Nycklar och signaturer
 
 **Beslut:**
-- Varje enhet har ett eget nyckelpar som skapas i TPM och aldrig lämnar den (ECDSA P-256).
+- Varje enhet har ett eget nyckelpar som skapas i TPM eller HSM och aldrig lämnar den. Vilka algoritmer: se B14.
 - Valnämnden har en rotnyckel som hålls offline och delas mellan flera personer.
 - Enheten signerar sin resultatfil. Valnämnden verifierar.
 - Loggen är hashkedjad: varje rad innehåller hashen av den förra, så att ingen rad kan tas bort eller ändras obemärkt.
@@ -128,12 +128,59 @@ Kod: `votum-core/src/tally.rs`.
 
 Det nyttiga med blockchain, att ingen kan ändra historiken obemärkt, ger den hashkedjade loggen i B7 redan. Publiceringen gör att vem som helst kan se att siffrorna inte ändras på vägen till valnämnden.
 
+## B14. Kvantsäkra signaturer: tre algoritmer, alla krävs
+
+**Beslut:** Varje signatur i VOTUM är tre signaturer över samma meddelande, och alla tre måste stämma:
+
+| Algoritm | Standard | Vilar på | Kvantsäker |
+|---|---|---|---|
+| ML-DSA-87 | FIPS 204 | gitterproblem (Module-LWE) | ja |
+| SLH-DSA-SHAKE-256s | FIPS 205 | bara hashfunktionen SHAKE256 | ja |
+| ECDSA P-384 med SHA-384 | FIPS 186-5 | elliptiska kurvor | nej |
+
+**Varför:** Kryptering ska vara overkill. ML-DSA-87 och SLH-DSA-256 är de högsta nivåerna i NIST:s standarder (kategori 5, i nivå med AES-256), och ML-DSA-87 är den nivå som NSA kräver i CNSA 2.0. Att kräva alla tre betyder att en förfalskning kräver att gitterproblemet, hashfunktionen och elliptiska kurvor knäcks samtidigt. Om en algoritm eller ett bibliotek visar sig ha ett fel håller de andra två. SLH-DSA är med för att den bara bygger på att hashfunktionen håller, det mest konservativa antagande som finns. P-384 är med för att den är beprövad i decennier och stöds av TPM 2.0.
+
+Varje delsignatur täcker också hela den sammansatta publika nyckeln, så att ingen kan klippa ut en delsignatur och sätta ihop den med en annan nyckel. ML-DSA och SLH-DSA körs i slumpade ("hedged") varianter med kontextsträngen `VOTUM/v2`.
+
+**Kostnad:** En signatur är 34 570 bytes och tar knappt en sekund att skapa (SLH-DSA står för nästan allt). Kontroll tar några millisekunder. Det betyder att aktiveringskortet blir för stort för en QR-kod (se F1 och F11), och att varje avprickning tar ungefär en sekund extra. Det är acceptabelt enligt regeln att säkerhet går före fart.
+
+**Bibliotek:** RustCrypto (`ml-dsa`, `slh-dsa`, `p384`). ML-DSA- och SLH-DSA-biblioteken är inte oberoende granskade än (se F11). Det är en av anledningarna till att tre algoritmer krävs samtidigt.
+
+Kod: `votum-core/src/keys.rs`.
+
+## B15. Exporten krypteras och signeras (kuvert)
+
+**Beslut:** Allt som lämnar röstningsenheten (resultat, röstposter, använda kort, logg) krypteras till valnämnden och signeras av enheten innan det skrivs till USB-minnet:
+
+1. **Nyckelutbyte på två oberoende vägar:** ML-KEM-1024 (FIPS 203, högsta nivån) och ECDH P-384 med en engångsnyckel. Båda hemligheterna går in i HKDF-SHA-512 tillsammans med allt publikt i kuvertet.
+2. **Kryptering i två lager:** AES-256-GCM inuti XChaCha20-Poly1305, med oberoende nycklar. Ett blockchiffer och ett strömchiffer.
+3. **Signatur utanpå** med hybridsignaturen i B14. Valnämnden kontrollerar signaturen innan något dekrypteras.
+4. Kuvertet är bundet till val, distrikt och enhet. Ett kuvert kan inte lämnas in som ett annat distrikts eller en annan enhets.
+
+**Varför:** "Spara nu, knäck senare": den som kopierar ett USB-minne i dag kan spara det tills en kvantdator finns. Röstposterna ska aldrig gå att läsa av fel person, inte heller om 30 år. Med ML-KEM-1024 och ECDH tillsammans måste båda knäckas. Två chifferlager med 256-bitars nycklar ger ungefär 128 bitars säkerhet var även mot Grovers algoritm.
+
+Samtidigt skriver enheten ut det signerade resultatet och loggens slut-hash i klartext för anslaget på dörren (B13). Anslaget innehåller inga röstposter och inga kort. Valnämnden kontrollerar att resultatet i kuvertet är exakt det som sattes upp.
+
+Valnämndens privata nyckel ska delas mellan flera ledamöter så att ingen ensam kan öppna kuverten (F5). Prototypen har den i ett stycke.
+
+Kod: `votum-core/src/kuvert.rs`, `votum-core/src/device.rs`, `votum-core/src/board.rs`.
+
+## B16. Dubbelhash: SHA-512 och SHA3-512
+
+**Beslut:** Allt som hashas (rivkanten på aktiveringskortet, loggkedjan, sammanfattningar av urnan och korten) hashas med både SHA-512 och SHA-3-512, och de två resultaten läggs efter varandra (128 bytes). Kort-id och röstpostnummer är 32 slumpade bytes, och kortets hemlighet är 64 bytes.
+
+**Varför:** För en kollision måste en angripare hitta en kollision i två hashfunktioner med helt olika uppbyggnad samtidigt. Varje halva har 256 bitars motstånd mot förbilder även med Grovers algoritm. SHA-256 (i v0.1) räcker i dag, men overkill är målet.
+
+Resultatet innehåller nu dubbelhashen av hela urnan och alla använda kort. Valnämnden upptäcker därför också om någon byter plats på nummer mellan röstposter, inte bara om siffrorna ändras.
+
+Kod: `votum-core/src/hash.rs`.
+
 ---
 
 ## Byggordning
 
 1. Datamodell och hotmodell (dokument).
-2. `votum-core` i Rust: aktiveringskort, röstpost, signering, hashkedjad logg, räkning, valnämndens kontroll. Tester. **Klart i v0.1.**
+2. `votum-core` i Rust: aktiveringskort, röstpost, signering, hashkedjad logg, räkning, valnämndens kontroll. Tester. **Klart i v0.1.** Kvantsäker kryptografi (B14–B16). **Klart i v0.2.**
 3. Röstlängdsstation och aktiveringskort (simulerat med fil/QR).
 4. Röstningsenhet med pekskärmsgränssnitt och utskrift till PDF.
 5. Valnämndsnod: verifiering, räkning, revisionsrapport.
@@ -145,4 +192,8 @@ Det nyttiga med blockchain, att ingen kan ändra historiken obemärkt, ger den h
 - VotingWorks VxSuite TDP v4: https://docs.voting.works/vxsuite-tdp-v4/
 - EAC, VVSG 2.0: https://www.eac.gov/voting-equipment/voluntary-voting-system-guidelines
 - Park m.fl., Going from bad to worse: https://doi.org/10.1093/cybsec/tyaa025
+- NIST FIPS 203 (ML-KEM): https://csrc.nist.gov/pubs/fips/203/final
+- NIST FIPS 204 (ML-DSA): https://csrc.nist.gov/pubs/fips/204/final
+- NIST FIPS 205 (SLH-DSA): https://csrc.nist.gov/pubs/fips/205/final
+- NSA CNSA 2.0: https://media.defense.gov/2022/Sep/07/2003071836/-1/-1/0/CSI_CNSA_2.0_FAQ_.PDF
 - ElectionGuard (USENIX Security 2024): https://www.usenix.org/conference/usenixsecurity24/presentation/benaloh

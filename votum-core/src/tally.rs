@@ -7,30 +7,35 @@
 //!
 //! Här fungerar det så:
 //!
-//! - Röstlängdsstationen slumpar en hemlighet `S` (32 bytes).
+//! - Röstlängdsstationen slumpar en hemlighet `S` (64 bytes).
 //! - `S` delas i två halvor så att `halva_a XOR halva_b = S`. En halva ensam
-//!   säger ingenting om `S`.
-//! - "Stämpeln över rivkanten" är `SHA-256(S)`, signerad av stationen.
+//!   säger ingenting om `S`, inte ens för en angripare med kvantdator: det är
+//!   informationsteoretiskt säkert, som ett engångsblock.
+//! - "Stämpeln över rivkanten" är dubbelhashen (SHA-512 ‖ SHA3-512, B16) av
+//!   `S`, signerad av stationen med hybridsignaturen (B14).
 //! - Väljaren får [`VoterHalf`]: kort-id, halva A, stämpeln och signaturen.
 //! - Personalen behåller [`Stub`]: kort-id och halva B.
 //!
 //! Röstningsenheten kontrollerar signaturen och att kortet inte är använt.
 //! Efter valet lägger valnämnden ihop varje använt kort med sin talong och
-//! kontrollerar att `SHA-256(halva_a XOR halva_b)` är lika med stämpeln.
+//! kontrollerar att hashen av `halva_a XOR halva_b` är lika med stämpeln.
 //!
 //! Kortet innehåller bara slumptal. Inget i det går att härleda från väljaren.
 
-use rand::rngs::OsRng;
-use rand::RngCore;
-use sha2::{Digest, Sha256};
+use zeroize::Zeroize;
 
 use crate::election::Election;
 use crate::enc::Enc;
 use crate::error::Error;
+use crate::hash::{self, Digest};
 use crate::keys::{SigningKey, VerifyingKey};
+use crate::rng;
 
-/// Kort-id: 16 slumpade bytes.
-pub type CardId = [u8; 16];
+/// Kort-id: 32 slumpade bytes.
+pub type CardId = [u8; 32];
+
+/// Längden på hemligheten och på varje halva.
+pub const SECRET_LEN: usize = 64;
 
 /// Väljarens halva av aktiveringskortet.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,10 +43,10 @@ pub struct VoterHalf {
     /// Slumpat kort-id.
     pub id: CardId,
     /// Halva A av hemligheten.
-    pub half: [u8; 32],
-    /// Stämpeln över rivkanten: SHA-256 av hela hemligheten.
-    pub seal: [u8; 32],
-    /// Stationens signatur över val, distrikt, kort-id och stämpel.
+    pub half: [u8; SECRET_LEN],
+    /// Stämpeln över rivkanten: dubbelhashen av hela hemligheten.
+    pub seal: Digest,
+    /// Stationens hybridsignatur över val, distrikt, kort-id och stämpel.
     pub sig: Vec<u8>,
 }
 
@@ -51,11 +56,11 @@ pub struct Stub {
     /// Samma kort-id som väljarens halva.
     pub id: CardId,
     /// Halva B av hemligheten.
-    pub half: [u8; 32],
+    pub half: [u8; SECRET_LEN],
 }
 
-fn seal_message(election: &Election, id: &CardId, seal: &[u8; 32]) -> Vec<u8> {
-    Enc::new("VOTUM/v1/aktiveringskort")
+fn seal_message(election: &Election, id: &CardId, seal: &Digest) -> Vec<u8> {
+    Enc::new("VOTUM/v2/aktiveringskort")
         .bytes(election.election_id().as_bytes())
         .bytes(election.district().as_bytes())
         .bytes(id)
@@ -63,15 +68,17 @@ fn seal_message(election: &Election, id: &CardId, seal: &[u8; 32]) -> Vec<u8> {
         .finish()
 }
 
-fn seal_of(secret: &[u8; 32]) -> [u8; 32] {
-    let mut h = Sha256::new();
-    h.update(Enc::new("VOTUM/v1/rivkant").bytes(secret).finish());
-    h.finalize().into()
+fn seal_of(id: &CardId, secret: &[u8; SECRET_LEN]) -> Digest {
+    // Kort-id ingår, så att en stämpel inte kan flyttas till ett annat kort.
+    hash::hash(
+        "VOTUM/v2/rivkant",
+        &Enc::new("rivkant").bytes(id).bytes(secret).finish(),
+    )
 }
 
-fn xor(a: &[u8; 32], b: &[u8; 32]) -> [u8; 32] {
-    let mut out = [0u8; 32];
-    for i in 0..32 {
+fn xor(a: &[u8; SECRET_LEN], b: &[u8; SECRET_LEN]) -> [u8; SECRET_LEN] {
+    let mut out = [0u8; SECRET_LEN];
+    for i in 0..SECRET_LEN {
         out[i] = a[i] ^ b[i];
     }
     out
@@ -79,14 +86,13 @@ fn xor(a: &[u8; 32], b: &[u8; 32]) -> [u8; 32] {
 
 /// Ger ut ett nytt kort. Körs på röstlängdsstationen när väljaren prickas av.
 pub fn issue(election: &Election, station: &SigningKey) -> (VoterHalf, Stub) {
-    let mut id = [0u8; 16];
-    let mut secret = [0u8; 32];
-    let mut half_a = [0u8; 32];
-    OsRng.fill_bytes(&mut id);
-    OsRng.fill_bytes(&mut secret);
-    OsRng.fill_bytes(&mut half_a);
+    let id: CardId = rng::bytes();
+    let mut secret: [u8; SECRET_LEN] = rng::bytes();
+    let half_a: [u8; SECRET_LEN] = rng::bytes();
     let half_b = xor(&secret, &half_a);
-    let seal = seal_of(&secret);
+    let seal = seal_of(&id, &secret);
+    // Hela hemligheten behövs inte längre. Den finns bara som två halvor.
+    secret.zeroize();
     let sig = station.sign(&seal_message(election, &id, &seal));
     (
         VoterHalf {
@@ -111,7 +117,26 @@ impl VoterHalf {
     /// Sant om den här halvan och talongen är två delar av samma kort.
     /// Körs hos valnämnden efter valet.
     pub fn matches(&self, stub: &Stub) -> bool {
-        self.id == stub.id && seal_of(&xor(&self.half, &stub.half)) == self.seal
+        let mut secret = xor(&self.half, &stub.half);
+        let ok = self.id == stub.id && seal_of(&self.id, &secret) == self.seal;
+        secret.zeroize();
+        ok
+    }
+
+    pub(crate) fn encode(&self, e: Enc) -> Enc {
+        e.bytes(&self.id)
+            .bytes(&self.half)
+            .bytes(&self.seal)
+            .bytes(&self.sig)
+    }
+
+    pub(crate) fn decode(d: &mut crate::enc::Dec<'_>) -> Result<Self, Error> {
+        Ok(VoterHalf {
+            id: d.array()?,
+            half: d.array()?,
+            seal: d.array()?,
+            sig: d.bytes()?.to_vec(),
+        })
     }
 }
 
