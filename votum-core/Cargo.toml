@@ -1,13 +1,24 @@
 [package]
 name = "votum-core"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
-description = "VOTUM – kärnan: aktiveringskort, röstposter, hashkedjad logg, signerat resultat och valnämndens kontroll. Prototyp, inte för riktiga val."
+description = "VOTUM – kärnan: aktiveringskort, röstposter, hashkedjad logg, signerat och krypterat resultat och valnämndens kontroll. Prototyp, inte för riktiga val."
 publish = false
 
 [dependencies]
-# Så få beroenden som möjligt. Ingen egen kryptografi.
-p256 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
-sha2 = "0.10"
-rand = "0.8"
+# Ingen egen kryptografi. Alla primitiver kommer från RustCrypto.
+# Signaturer: ML-DSA-87 + SLH-DSA-SHAKE-256s + ECDSA P-384, alla tre krävs (B14).
+ml-dsa = "0.1"
+slh-dsa = "0.2"
+p384 = { version = "0.14", default-features = false, features = ["ecdsa", "ecdh", "std"] }
+# Kryptering av exporten: ML-KEM-1024 + ECDH P-384, sedan AES-256-GCM i XChaCha20-Poly1305 (B15).
+ml-kem = "0.3"
+aes-gcm = "0.11"
+chacha20poly1305 = "0.11"
+hkdf = "0.13"
+# Hashar: SHA-512 och SHA3-512 bredvid varandra (B16).
+sha2 = "0.11"
+sha3 = "0.12"
+zeroize = "1"
+rand = "0.10"
 hex = "0.4"

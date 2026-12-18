@@ -5,3 +5,10 @@ members = ["votum-core"]
 [profile.release]
 overflow-checks = true
 panic = "abort"
+
+# Optimerat även i test och debug. Kryptokoden är generisk och kompileras in i
+# votum-core, så hela bygget behöver optimeras. Annars tar en SLH-DSA-signatur
+# minuter i stället för under en sekund.
+[profile.dev]
+opt-level = 3
+overflow-checks = true

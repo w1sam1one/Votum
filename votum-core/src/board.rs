@@ -7,9 +7,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::device::Export;
+use crate::device::{self, Export};
 use crate::election::Election;
+use crate::error::Error;
 use crate::keys::VerifyingKey;
+use crate::kuvert::{self, BoardSecretKey, Sealed};
 use crate::log::{self, Event};
 use crate::tally::{CardId, Stub};
 
@@ -29,6 +31,28 @@ impl Report {
     pub fn ok(&self) -> bool {
         self.errors.is_empty()
     }
+}
+
+/// Öppnar kuvertet från en röstningsenhet.
+///
+/// Enhetens signatur på kuvertet kontrolleras innan något dekrypteras, och
+/// kuvertet måste vara bundet till just det här valet, distriktet och
+/// enheten. Därefter ska [`verify`] köras på exporten.
+pub fn open(
+    election: &Election,
+    board: &BoardSecretKey,
+    device: &VerifyingKey,
+    sealed: &Sealed,
+) -> Result<Export, Error> {
+    let context = device::seal_context(election, device);
+    let plain = zeroize::Zeroizing::new(kuvert::open(sealed, &context, board, device)?);
+    Export::from_bytes(&plain)
+}
+
+/// Sant om resultatet i kuvertet är exakt det som sattes upp på dörren.
+/// Om någon har bytt kuvert på vägen, eller ändrat anslaget, stämmer det inte.
+pub fn matches_posted(export: &Export, posted: &crate::device::DeviceResult) -> bool {
+    export.result == *posted
 }
 
 /// Kontrollerar en enhets export.
@@ -60,12 +84,20 @@ pub fn verify(
         errors.push("enhetens signatur på resultatet stämmer inte".to_owned());
     }
 
-    // 2. Loggen är hel och slutar där resultatet säger.
+    // 2. Urnan och korten är exakt de som enheten signerade.
+    if device::ballots_digest(&export.ballots) != r.ballots_digest {
+        errors.push("röstposterna är inte de som enheten signerade".to_owned());
+    }
+    if device::cards_digest(&export.spent_cards) != r.cards_digest {
+        errors.push("de använda korten är inte de som enheten signerade".to_owned());
+    }
+
+    // 3. Loggen är hel och slutar där resultatet säger.
     if let Err(e) = log::verify_chain(&export.log, &r.log_head) {
         errors.push(format!("loggen: {e}"));
     }
 
-    // 3. Egen omräkning av röstposterna.
+    // 4. Egen omräkning av röstposterna.
     let mut tally: BTreeMap<&str, u64> = BTreeMap::new();
     let mut serials = BTreeSet::new();
     for b in &export.ballots {
@@ -90,7 +122,7 @@ pub fn verify(
         errors.push("antalet röstposter stämmer inte med resultatet".to_owned());
     }
 
-    // 4. Varje använt kort är äkta och passar ihop med en talong.
+    // 5. Varje använt kort är äkta och passar ihop med en talong.
     let mut stub_by_id: BTreeMap<CardId, &Stub> = BTreeMap::new();
     for s in stubs {
         if stub_by_id.insert(s.id, s).is_some() {
@@ -120,7 +152,7 @@ pub fn verify(
         errors.push("antalet använda kort stämmer inte med resultatet".to_owned());
     }
 
-    // 5. Loggen ska berätta samma sak som siffrorna.
+    // 6. Loggen ska berätta samma sak som siffrorna.
     if log::count(&export.log, Event::BallotCast) != ballots {
         errors.push("loggen visar ett annat antal lagda röster än urnan".to_owned());
     }
@@ -128,7 +160,7 @@ pub fn verify(
         errors.push("loggen visar ett annat antal godkända kort än exporten".to_owned());
     }
 
-    // 6. Avstämning: avprickade = talonger >= använda kort >= röster.
+    // 7. Avstämning: avprickade = talonger >= använda kort >= röster.
     let issued = stubs.len() as u64;
     if issued != checked_off {
         errors.push(format!(

@@ -16,6 +16,7 @@ Ett koncept för säkra, digitala röstningsstationer i fysiska vallokaler. Inte
 - **Valhemlighet:** identitet och röst finns aldrig i samma maskin.
 - **Mjukvaruoberoende:** ett fel i koden kan inte ändra resultatet utan att det syns i pappret.
 - **Offline:** röstningsenheten har inget nätverk.
+- **Kvantsäker kryptografi, med marginal:** varje signatur är ML-DSA-87 + SLH-DSA-256s + ECDSA P-384, och alla tre krävs. Exporten krypteras med ML-KEM-1024 + ECDH P-384 och två chifferlager (AES-256-GCM och XChaCha20-Poly1305). Hashar är SHA-512 och SHA3-512 bredvid varandra. Se B14–B16.
 - **Öppet:** all kod och dokumentation går att granska.
 - **Reservrutin:** går något fel fortsätter röstningen med vanliga valsedlar.
 
@@ -26,7 +27,7 @@ Ett koncept för säkra, digitala röstningsstationer i fysiska vallokaler. Inte
 | [`docs/BESLUT.md`](docs/BESLUT.md) | Arkitekturbeslut och varför |
 | [`docs/HOTMODELL.md`](docs/HOTMODELL.md) | Hot och skydd |
 | [`docs/OPPNA-FRAGOR.md`](docs/OPPNA-FRAGOR.md) | Det som inte är bestämt än |
-| [`votum-core/`](votum-core/) | Kärnan i Rust: kort, röstposter, logg, resultat, kontroll |
+| [`votum-core/`](votum-core/) | Kärnan i Rust: kort, röstposter, logg, kvantsäkra signaturer, krypterat kuvert, kontroll |
 | [`legacy/`](legacy/) | Första skissen, sparad som historik |
 
 ## Plattform
@@ -36,11 +37,11 @@ Debian 13, minimal skrivskyddad avbild, Secure Boot, TPM 2.0, AppArmor. Kärnan 
 ## Köra
 
 ```
-cargo test                    # alla tester, även de som försöker fuska
-cargo run --bin votum-demo    # ett litet låtsasval från början till slut
+cargo test                              # alla tester, även de som försöker fuska (ca 2 min)
+cargo run --release --bin votum-demo    # ett litet låtsasval från början till slut
 ```
 
-Det som finns i v0.1 körs helt i minnet. Det finns ännu inget gränssnitt, ingen utskrift och ingen härdad avbild.
+Det som finns i v0.2 körs helt i minnet. Det finns ännu inget gränssnitt, ingen utskrift och ingen härdad avbild.
 
 ## Säkerhetsproblem
 
