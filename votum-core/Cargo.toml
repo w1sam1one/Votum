@@ -1,0 +1,13 @@
+[package]
+name = "votum-core"
+version = "0.1.0"
+edition = "2021"
+description = "VOTUM – kärnan: aktiveringskort, röstposter, hashkedjad logg, signerat resultat och valnämndens kontroll. Prototyp, inte för riktiga val."
+publish = false
+
+[dependencies]
+# Så få beroenden som möjligt. Ingen egen kryptografi.
+p256 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
+sha2 = "0.10"
+rand = "0.8"
+hex = "0.4"

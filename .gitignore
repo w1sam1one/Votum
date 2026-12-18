@@ -1,0 +1,15 @@
+# Nycklar och hemligheter
+*.key
+*.pem
+*.p12
+.env
+
+# Rust
+/target/
+
+# Python
+__pycache__/
+*.pyc
+
+# Röstdata från testkörningar
+/data/

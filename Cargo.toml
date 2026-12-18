@@ -1,0 +1,7 @@
+[workspace]
+resolver = "2"
+members = ["votum-core"]
+
+[profile.release]
+overflow-checks = true
+panic = "abort"
