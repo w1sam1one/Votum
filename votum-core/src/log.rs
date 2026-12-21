@@ -1,5 +1,7 @@
 //! Hashkedjad händelselogg (beslut B7).
 //!
+//! Kedjan använder dubbelhashen SHA-512 ‖ SHA3-512 (B16).
+//!
 //! Varje rad innehåller hashen av raden före. Tar någon bort eller ändrar en
 //! rad stämmer inte kedjan längre. Sista hashen ("huvudet") signeras i
 //! resultatet och ska skrivas ut och sättas upp när vallokalen stänger (B13).
@@ -7,10 +9,9 @@
 //! Loggen har löpnummer men ingen klocktid, och den innehåller aldrig kort-id
 //! eller val. Annars skulle den kunna användas för att koppla väljare till röst.
 
-use sha2::{Digest, Sha256};
-
-use crate::enc::Enc;
+use crate::enc::{Dec, Enc};
 use crate::error::Error;
+use crate::hash::{self, Digest, LEN};
 
 /// Händelser som loggas.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,6 +41,20 @@ impl Event {
             Event::Closed => "stangd",
         }
     }
+
+    fn from_code(code: &[u8]) -> Result<Self, Error> {
+        [
+            Event::Opened,
+            Event::CardAccepted,
+            Event::CardRejected,
+            Event::BallotCast,
+            Event::SessionAbandoned,
+            Event::Closed,
+        ]
+        .into_iter()
+        .find(|e| e.code().as_bytes() == code)
+        .ok_or(Error::Malformed)
+    }
 }
 
 /// En rad i loggen.
@@ -50,21 +65,38 @@ pub struct Entry {
     /// Vad som hände.
     pub event: Event,
     /// Hashen av raden före (nollor för första raden).
-    pub prev: [u8; 32],
+    pub prev: Digest,
     /// Hashen av den här raden.
-    pub hash: [u8; 32],
+    pub hash: Digest,
 }
 
-fn entry_hash(seq: u64, event: Event, prev: &[u8; 32]) -> [u8; 32] {
-    let mut h = Sha256::new();
-    h.update(
-        Enc::new("VOTUM/v1/logg")
+fn entry_hash(seq: u64, event: Event, prev: &Digest) -> Digest {
+    hash::hash(
+        "VOTUM/v2/logg",
+        &Enc::new("rad")
             .u64(seq)
             .bytes(event.code().as_bytes())
             .bytes(prev)
             .finish(),
-    );
-    h.finalize().into()
+    )
+}
+
+impl Entry {
+    pub(crate) fn encode(&self, e: Enc) -> Enc {
+        e.u64(self.seq)
+            .bytes(self.event.code().as_bytes())
+            .bytes(&self.prev)
+            .bytes(&self.hash)
+    }
+
+    pub(crate) fn decode(d: &mut Dec<'_>) -> Result<Self, Error> {
+        Ok(Entry {
+            seq: d.u64()?,
+            event: Event::from_code(d.bytes()?)?,
+            prev: d.array()?,
+            hash: d.array()?,
+        })
+    }
 }
 
 /// Loggen i enheten. Det går bara att lägga till rader.
@@ -93,8 +125,8 @@ impl Log {
     }
 
     /// Hashen av sista raden (nollor om loggen är tom).
-    pub fn head(&self) -> [u8; 32] {
-        self.entries.last().map(|e| e.hash).unwrap_or([0u8; 32])
+    pub fn head(&self) -> Digest {
+        self.entries.last().map(|e| e.hash).unwrap_or([0u8; LEN])
     }
 
     /// Lämnar ut raderna.
@@ -104,8 +136,8 @@ impl Log {
 }
 
 /// Kontrollerar en hel kedja mot ett känt huvud.
-pub fn verify_chain(entries: &[Entry], expected_head: &[u8; 32]) -> Result<(), Error> {
-    let mut prev = [0u8; 32];
+pub fn verify_chain(entries: &[Entry], expected_head: &Digest) -> Result<(), Error> {
+    let mut prev = [0u8; LEN];
     for (i, e) in entries.iter().enumerate() {
         let seq = i as u64;
         if e.seq != seq || e.prev != prev || e.hash != entry_hash(seq, e.event, &prev) {
@@ -128,7 +160,7 @@ pub fn count(entries: &[Entry], event: Event) -> u64 {
 mod tests {
     use super::*;
 
-    fn sample() -> (Vec<Entry>, [u8; 32]) {
+    fn sample() -> (Vec<Entry>, Digest) {
         let mut log = Log::new();
         for ev in [
             Event::Opened,

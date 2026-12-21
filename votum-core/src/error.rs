@@ -21,6 +21,11 @@ pub enum Error {
     BadElection(&'static str),
     /// Loggens kedja är bruten vid angiven rad.
     LogBroken(u64),
+    /// Data har fel format.
+    Malformed,
+    /// Det krypterade kuvertet går inte att öppna: fel nyckel, eller så har
+    /// någon ändrat i det.
+    Decrypt,
 }
 
 impl fmt::Display for Error {
@@ -34,6 +39,8 @@ impl fmt::Display for Error {
             Error::UnknownChoice => write!(f, "valet finns inte på valsedeln"),
             Error::BadElection(why) => write!(f, "ogiltig valdefinition: {why}"),
             Error::LogBroken(seq) => write!(f, "loggens kedja är bruten vid rad {seq}"),
+            Error::Malformed => write!(f, "data har fel format"),
+            Error::Decrypt => write!(f, "kuvertet går inte att öppna"),
         }
     }
 }

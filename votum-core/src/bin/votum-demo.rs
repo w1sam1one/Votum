@@ -1,9 +1,13 @@
 //! Kör ett litet låtsasval från början till slut i minnet.
 //!
-//! `cargo run --bin votum-demo`
+//! `cargo run --release --bin votum-demo`
+
+use std::time::Instant;
 
 use votum_core::device::VotingDevice;
+use votum_core::hash;
 use votum_core::keys::SigningKey;
+use votum_core::kuvert::BoardSecretKey;
 use votum_core::{board, tally, Election};
 
 fn main() {
@@ -14,16 +18,6 @@ fn main() {
     )
     .expect("giltig valdefinition");
 
-    // Före valet: nycklar skapas, valnämnden registrerar de publika.
-    let station_key = SigningKey::generate();
-    let device_key = SigningKey::generate();
-    let station_pub = station_key.verifying_key();
-    let device_pub = device_key.verifying_key();
-
-    let mut device = VotingDevice::open(election.clone(), station_pub.clone(), device_key);
-    let mut stubs = Vec::new();
-    let mut checked_off = 0u64;
-
     println!(
         "VOTUM demo – {} – {}",
         election.election_id(),
@@ -31,11 +25,48 @@ fn main() {
     );
     println!("PROTOTYP. Får inte användas i ett riktigt val.\n");
 
+    // Före valet: nycklar skapas, valnämnden registrerar de publika.
+    println!("Kryptografi (B14–B16):");
+    println!("  Signaturer: ML-DSA-87 + SLH-DSA-SHAKE-256f + ECDSA P-521, alla tre krävs");
+    println!("  Kuvert:     ML-KEM-1024 + Classic McEliece 8192128 + ECDH P-521 -> HKDF-SHA-512");
+    println!("              AES-256-GCM inuti XChaCha20-Poly1305");
+    println!("  Hash:       SHA-512 ‖ SHA3-512\n");
+
+    let t = Instant::now();
+    let station_key = SigningKey::generate();
+    let device_key = SigningKey::generate();
+    let board_key = BoardSecretKey::generate();
+    let station_pub = station_key.verifying_key();
+    let device_pub = device_key.verifying_key();
+    println!("Nycklar skapade på {:.1} s", t.elapsed().as_secs_f64());
+    println!("  Röstlängdsstationen: {}", station_pub.fingerprint());
+    println!("  Röstningsenheten:    {}", device_pub.fingerprint());
+    println!(
+        "  Publik signeringsnyckel:          {} bytes",
+        device_pub.to_bytes().len()
+    );
+    println!(
+        "  Valnämndens publika kuvertnyckel: {} bytes\n",
+        board_key.public_key().to_bytes().len()
+    );
+
+    let mut device = VotingDevice::open(
+        election.clone(),
+        station_pub.clone(),
+        device_key,
+        board_key.public_key(),
+    );
+    let mut stubs = Vec::new();
+    let mut checked_off = 0u64;
+
     // Valdagen. Väljarna har inga namn här: enheten ser dem aldrig.
     let wishes = ["Robert", "Johan", "Robert", "Simon", "Robert", "Johan"];
+    let mut card_size = 0;
+    let t = Instant::now();
     for wish in wishes {
         // Röstlängdsstationen: pricka av, riv kortet i två halvor.
         let (card, stub) = tally::issue(&election, &station_key);
+        card_size = card.sig.len() + card.half.len() + card.seal.len() + card.id.len();
         stubs.push(stub);
         checked_off += 1;
 
@@ -48,6 +79,12 @@ fn main() {
             hex::encode(&ballot.serial[..4])
         );
     }
+    println!(
+        "({} väljare på {:.1} s, varje kort är {} bytes)",
+        wishes.len(),
+        t.elapsed().as_secs_f64(),
+        card_size
+    );
 
     // Två försök att fuska.
     let (card, stub) = tally::issue(&election, &station_key);
@@ -67,16 +104,38 @@ fn main() {
         device.activate(fake).unwrap_err()
     );
 
-    // Stängning: enheten räknar och signerar.
-    let export = device.close();
-    println!("\nEnhetens resultat:");
-    for (choice, n) in &export.result.counts {
+    // Stängning: enheten räknar, signerar och krypterar.
+    let closing = device.close();
+    let posted = &closing.posted;
+    println!("\nAnslag på dörren (signerat, i klartext):");
+    for (choice, n) in &posted.counts {
         println!("  {choice:<7} {n}");
     }
-    println!("Loggens slut-hash (sätts upp på dörren):");
-    println!("  {}", hex::encode(export.result.log_head));
+    println!(
+        "  Loggens slut-hash: {}…",
+        hash::fingerprint(&posted.log_head)
+    );
+    println!(
+        "Krypterat kuvert till USB-minnet: {} bytes",
+        closing.sealed.to_bytes().len()
+    );
 
-    // Valnämnden kontrollerar allt själv.
+    // Valnämnden: öppnar kuvertet och kontrollerar allt själv.
+    let export = match board::open(&election, &board_key, &device_pub, &closing.sealed) {
+        Ok(e) => e,
+        Err(e) => {
+            println!("\nValnämnden kan inte öppna kuvertet: {e}");
+            return;
+        }
+    };
+    println!(
+        "\nValnämnden öppnade kuvertet. Samma resultat som på dörren: {}",
+        if board::matches_posted(&export, posted) {
+            "ja"
+        } else {
+            "NEJ"
+        }
+    );
     let report = board::verify(
         &election,
         &station_pub,
@@ -86,7 +145,7 @@ fn main() {
         checked_off,
     );
     println!(
-        "\nValnämndens kontroll: {}",
+        "Valnämndens kontroll: {}",
         if report.ok() {
             "GODKÄND"
         } else {

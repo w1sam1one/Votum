@@ -11,5 +11,5 @@ Fel i resonemang, hotmodell eller dokumentation får gärna tas upp öppet som v
 ## Regler för repot
 
 - Inga nycklar, lösenord eller riktiga personuppgifter i Git. Testdata ska vara påhittad.
-- Ingen egen kryptografi. Bara granskade bibliotek.
+- Ingen egen kryptografi. Bara etablerade bibliotek, och kvantsäkra algoritmer används alltid tillsammans med en klassisk (se `docs/BESLUT.md`, B14–B16, och F11).
 - Ändringar i `main` går via pull request.
