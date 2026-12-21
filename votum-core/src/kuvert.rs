@@ -6,11 +6,14 @@
 //!
 //! Så här byggs kuvertet:
 //!
-//! 1. **Nyckelutbyte, två oberoende vägar.** Enheten kapslar in en nyckel
-//!    till valnämnden med ML-KEM-1024 (FIPS 203, högsta nivån) och gör
-//!    samtidigt ett ECDH P-384 med en engångsnyckel. Båda hemligheterna går
-//!    in i HKDF-SHA-512 tillsammans med allt som är publikt i kuvertet. För
-//!    att läsa måste en angripare knäcka båda.
+//! 1. **Nyckelutbyte, tre oberoende vägar.** Enheten kapslar in en nyckel
+//!    till valnämnden med ML-KEM-1024 (FIPS 203, gitter) och med Classic
+//!    McEliece 8192128 (koder, ISO/IEC 18033-2-förslag, kategori 5), och gör
+//!    samtidigt ett ECDH P-521 med en engångsnyckel. Alla tre hemligheterna
+//!    går in i HKDF-SHA-512 tillsammans med allt som är publikt i kuvertet.
+//!    För att läsa måste en angripare knäcka alla tre. Classic McEliece är
+//!    det äldsta kvantsäkra systemet (1978) och har klarat sig i över 45 år;
+//!    priset är en publik nyckel på 1,3 MB.
 //! 2. **Kryptering i två lager.** Innehållet krypteras först med AES-256-GCM
 //!    och sedan en gång till med XChaCha20-Poly1305, med oberoende nycklar.
 //!    Två helt olika chiffer (blockchiffer respektive strömchiffer). Varje
@@ -25,11 +28,12 @@
 use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::Aes256Gcm;
 use chacha20poly1305::XChaCha20Poly1305;
+use classic_mceliece_rust as mceliece;
 use hkdf::Hkdf;
 use ml_kem::kem::{Decapsulate, Encapsulate, Kem, KeyExport, TryKeyInit};
 use ml_kem::MlKem1024;
-use p384::ecdh::EphemeralSecret;
-use p384::elliptic_curve::Generate;
+use p521::ecdh::EphemeralSecret;
+use p521::elliptic_curve::Generate;
 use sha2::Sha512;
 use zeroize::{Zeroize, Zeroizing};
 
@@ -44,7 +48,8 @@ use crate::rng;
 /// kan öppna kuverten (B7). Prototypen har den i ett stycke.
 pub struct BoardSecretKey {
     kem: ml_kem::DecapsulationKey<MlKem1024>,
-    ec: p384::SecretKey,
+    mce: mceliece::SecretKey<'static>,
+    ec: p521::SecretKey,
     public: BoardPublicKey,
 }
 
@@ -53,7 +58,8 @@ pub struct BoardSecretKey {
 #[derive(Clone)]
 pub struct BoardPublicKey {
     kem: ml_kem::EncapsulationKey<MlKem1024>,
-    ec: p384::PublicKey,
+    mce: std::sync::Arc<mceliece::PublicKey<'static>>,
+    ec: p521::PublicKey,
     bytes: Vec<u8>,
 }
 
@@ -69,9 +75,15 @@ impl BoardSecretKey {
     pub fn generate() -> Self {
         let mut r = rng::os();
         let (kem, ek) = MlKem1024::generate_keypair_from_rng(&mut r);
-        let ec = p384::SecretKey::generate_from_rng(&mut r);
-        let public = BoardPublicKey::from_parts(ek, ec.public_key());
-        BoardSecretKey { kem, ec, public }
+        let (mce_pk, mce) = mceliece::keypair_boxed(&mut rand_core_06::OsRng);
+        let ec = p521::SecretKey::generate_from_rng(&mut r);
+        let public = BoardPublicKey::from_parts(ek, mce_pk, ec.public_key());
+        BoardSecretKey {
+            kem,
+            mce,
+            ec,
+            public,
+        }
     }
 
     /// Den publika halvan.
@@ -81,12 +93,22 @@ impl BoardSecretKey {
 }
 
 impl BoardPublicKey {
-    fn from_parts(kem: ml_kem::EncapsulationKey<MlKem1024>, ec: p384::PublicKey) -> Self {
+    fn from_parts(
+        kem: ml_kem::EncapsulationKey<MlKem1024>,
+        mce: mceliece::PublicKey<'static>,
+        ec: p521::PublicKey,
+    ) -> Self {
         let bytes = Enc::new("VOTUM/v2/kuvertnyckel")
             .bytes(&kem.to_bytes())
+            .bytes(mce.as_ref())
             .bytes(&ec.to_sec1_bytes())
             .finish();
-        BoardPublicKey { kem, ec, bytes }
+        BoardPublicKey {
+            kem,
+            mce: std::sync::Arc::new(mce),
+            ec,
+            bytes,
+        }
     }
 
     /// Nyckeln som bytes.
@@ -100,11 +122,17 @@ impl BoardPublicKey {
         let mut d = Dec::new("VOTUM/v2/kuvertnyckel", b).map_err(bad)?;
         let k1 = d.bytes().map_err(bad)?;
         let k2 = d.bytes().map_err(bad)?;
+        let k3 = d.bytes().map_err(bad)?;
         d.finish().map_err(bad)?;
         let kem =
             ml_kem::EncapsulationKey::<MlKem1024>::new_from_slice(k1).map_err(|_| Error::BadKey)?;
-        let ec = p384::PublicKey::from_sec1_bytes(k2).map_err(|_| Error::BadKey)?;
-        let key = BoardPublicKey::from_parts(kem, ec);
+        let mce: Box<[u8; mceliece::CRYPTO_PUBLICKEYBYTES]> = k2
+            .to_vec()
+            .into_boxed_slice()
+            .try_into()
+            .map_err(|_| Error::BadKey)?;
+        let ec = p521::PublicKey::from_sec1_bytes(k3).map_err(|_| Error::BadKey)?;
+        let key = BoardPublicKey::from_parts(kem, mceliece::PublicKey::from(mce), ec);
         if key.bytes != b {
             return Err(Error::BadKey);
         }
@@ -144,9 +172,12 @@ impl Sealed {
 struct LayerKeys(Zeroizing<[u8; 32 + 12 + 32 + 24]>);
 
 impl LayerKeys {
-    fn derive(kem_secret: &[u8], ec_secret: &[u8], header: &[u8]) -> Self {
-        let mut ikm = Zeroizing::new(Vec::with_capacity(kem_secret.len() + ec_secret.len()));
+    fn derive(kem_secret: &[u8], mce_secret: &[u8], ec_secret: &[u8], header: &[u8]) -> Self {
+        let mut ikm = Zeroizing::new(Vec::with_capacity(
+            kem_secret.len() + mce_secret.len() + ec_secret.len(),
+        ));
         ikm.extend_from_slice(kem_secret);
+        ikm.extend_from_slice(mce_secret);
         ikm.extend_from_slice(ec_secret);
         let hk = Hkdf::<Sha512>::new(Some(b"VOTUM/v2/kuvert/hkdf-salt"), &ikm);
         let mut okm = Zeroizing::new([0u8; 100]);
@@ -162,11 +193,20 @@ impl LayerKeys {
     }
 }
 
-fn header(context: &[u8], recipient: &BoardPublicKey, kem_ct: &[u8], eph: &[u8]) -> Vec<u8> {
+fn header(
+    context: &[u8],
+    recipient: &BoardPublicKey,
+    kem_ct: &[u8],
+    mce_ct: &[u8],
+    eph: &[u8],
+) -> Vec<u8> {
+    // Mottagarens nyckel ingår som dubbelhash: den är 1,3 MB.
+    let to = crate::hash::hash("VOTUM/v2/kuvertmottagare", &recipient.bytes);
     Enc::new("VOTUM/v2/kuvert")
         .bytes(context)
-        .bytes(&recipient.bytes)
+        .bytes(&to)
         .bytes(kem_ct)
+        .bytes(mce_ct)
         .bytes(eph)
         .finish()
 }
@@ -183,11 +223,12 @@ pub fn seal(
 ) -> Sealed {
     let mut r = rng::os();
     let (kem_ct, kem_ss) = recipient.kem.encapsulate_with_rng(&mut r);
+    let (mce_ct, mce_ss) = mceliece::encapsulate_boxed(&recipient.mce, &mut rand_core_06::OsRng);
     let eph = EphemeralSecret::generate_from_rng(&mut r);
     let eph_pub = eph.public_key().to_sec1_bytes();
     let ec_ss = eph.diffie_hellman(&recipient.ec);
-    let head = header(context, recipient, &kem_ct, &eph_pub);
-    let keys = LayerKeys::derive(&kem_ss, ec_ss.raw_secret_bytes(), &head);
+    let head = header(context, recipient, &kem_ct, mce_ct.as_ref(), &eph_pub);
+    let keys = LayerKeys::derive(&kem_ss, mce_ss.as_ref(), ec_ss.raw_secret_bytes(), &head);
 
     let (k1, n1) = keys.aes();
     let inner = Aes256Gcm::new_from_slice(k1)
@@ -241,9 +282,11 @@ pub fn open(
     let ctx = h.bytes()?;
     let to = h.bytes()?;
     let kem_ct = h.bytes()?;
+    let mce_ct = h.bytes()?;
     let eph = h.bytes()?;
     h.finish()?;
-    if ctx != context || to != recipient.public.bytes.as_slice() {
+    let me = crate::hash::hash("VOTUM/v2/kuvertmottagare", &recipient.public.bytes);
+    if ctx != context || to != me.as_slice() {
         return Err(Error::Decrypt);
     }
 
@@ -251,9 +294,12 @@ pub fn open(
         .kem
         .decapsulate_slice(kem_ct)
         .map_err(|_| Error::Decrypt)?;
-    let eph = p384::PublicKey::from_sec1_bytes(eph).map_err(|_| Error::Decrypt)?;
-    let ec_ss = p384::ecdh::diffie_hellman(recipient.ec.to_nonzero_scalar(), eph.as_affine());
-    let keys = LayerKeys::derive(&kem_ss, ec_ss.raw_secret_bytes(), head);
+    let mce_ct: [u8; mceliece::CRYPTO_CIPHERTEXTBYTES] =
+        mce_ct.try_into().map_err(|_| Error::Decrypt)?;
+    let mce_ss = mceliece::decapsulate_boxed(&mce_ct.into(), &recipient.mce);
+    let eph = p521::PublicKey::from_sec1_bytes(eph).map_err(|_| Error::Decrypt)?;
+    let ec_ss = p521::ecdh::diffie_hellman(recipient.ec.to_nonzero_scalar(), eph.as_affine());
+    let keys = LayerKeys::derive(&kem_ss, mce_ss.as_ref(), ec_ss.raw_secret_bytes(), head);
 
     let (k2, n2) = keys.xchacha();
     let mut inner = XChaCha20Poly1305::new_from_slice(k2)
@@ -379,6 +425,29 @@ mod tests {
         let a = seal(b"x", b"ctx", &f.board.public_key(), &f.device);
         let b = seal(b"x", b"ctx", &f.board.public_key(), &f.device);
         assert_ne!(a.body, b.body);
+    }
+
+    #[test]
+    fn alla_tre_nyckelutbyten_paverkar_nycklarna() {
+        // Om en angripare knäcker ett eller två av nyckelutbytena (ML-KEM,
+        // McEliece, ECDH) känner den ändå inte den tredje hemligheten, och
+        // då blir nycklarna helt andra.
+        let parts = [vec![1u8; 32], vec![2u8; 32], vec![3u8; 66]];
+        let base = LayerKeys::derive(&parts[0], &parts[1], &parts[2], b"h");
+        for i in 0..3 {
+            let mut p = parts.clone();
+            p[i][0] ^= 1;
+            let other = LayerKeys::derive(&p[0], &p[1], &p[2], b"h");
+            assert_ne!(base.0[..], other.0[..], "del {i}");
+        }
+        let other = LayerKeys::derive(&parts[0], &parts[1], &parts[2], b"annan rubrik");
+        assert_ne!(base.0[..], other.0[..]);
+    }
+
+    #[test]
+    fn mceliece_nyckeln_finns_i_den_publika_nyckeln() {
+        let k = BoardSecretKey::generate().public_key();
+        assert!(k.to_bytes().len() > mceliece::CRYPTO_PUBLICKEYBYTES);
     }
 
     #[test]

@@ -1,4 +1,4 @@
-# VOTUM – arkitekturbeslut (v0.4)
+# VOTUM – arkitekturbeslut (v0.5)
 
 Datum: 2026-12-18. Status: förslag, gäller tills Wisam ändrar dem.
 
@@ -135,16 +135,28 @@ Det nyttiga med blockchain, att ingen kan ändra historiken obemärkt, ger den h
 | Algoritm | Standard | Vilar på | Kvantsäker |
 |---|---|---|---|
 | ML-DSA-87 | FIPS 204 | gitterproblem (Module-LWE) | ja |
-| SLH-DSA-SHAKE-256s | FIPS 205 | bara hashfunktionen SHAKE256 | ja |
-| ECDSA P-384 med SHA-384 | FIPS 186-5 | elliptiska kurvor | nej |
+| SLH-DSA-SHAKE-256f | FIPS 205 | bara hashfunktionen SHAKE256 | ja |
+| ECDSA P-521 med SHA-512 | FIPS 186-5 | elliptiska kurvor | nej |
 
-**Varför:** Kryptering ska vara overkill. ML-DSA-87 och SLH-DSA-256 är de högsta nivåerna i NIST:s standarder (kategori 5, i nivå med AES-256), och ML-DSA-87 är den nivå som NSA kräver i CNSA 2.0. Att kräva alla tre betyder att en förfalskning kräver att gitterproblemet, hashfunktionen och elliptiska kurvor knäcks samtidigt. Om en algoritm eller ett bibliotek visar sig ha ett fel håller de andra två. SLH-DSA är med för att den bara bygger på att hashfunktionen håller, det mest konservativa antagande som finns. P-384 är med för att den är beprövad i decennier och stöds av TPM 2.0.
+**Varför:** Kryptering ska vara overkill. ML-DSA-87 och SLH-DSA-256 är de högsta nivåerna i NIST:s standarder (kategori 5, i nivå med AES-256), och ML-DSA-87 är den nivå som NSA kräver i CNSA 2.0. Att kräva alla tre betyder att en förfalskning kräver att gitterproblemet, hashfunktionen och elliptiska kurvor knäcks samtidigt. Om en algoritm eller ett bibliotek visar sig ha ett fel håller de andra två. SLH-DSA är med för att den bara bygger på att hashfunktionen håller, det mest konservativa antagande som finns. Elliptiska kurvor är med för att de är beprövade i decennier. P-521 är den starkaste NIST-kurvan, ungefär 256 bitars klassisk säkerhet. Den valdes framför Ed448, som ger ungefär 224 bitar.
+
+**SLH-DSA i varianten 256f (ändrat 2026-12-21):** 256f och 256s har samma säkerhetsnivå (kategori 5). Skillnaden är bara avvägningen: 256f signerar ungefär nio gånger snabbare men ger större signaturer.
 
 Varje delsignatur täcker också hela den sammansatta publika nyckeln, så att ingen kan klippa ut en delsignatur och sätta ihop den med en annan nyckel. ML-DSA och SLH-DSA körs i slumpade ("hedged") varianter med kontextsträngen `VOTUM/v2`.
 
-**Kostnad:** En signatur är 34 570 bytes och tar knappt en sekund att skapa (SLH-DSA står för nästan allt). Kontroll tar några millisekunder. Det betyder att aktiveringskortet blir för stort för en QR-kod (se F1 och F11), och att varje avprickning tar ungefär en sekund extra. Det är acceptabelt enligt regeln att säkerhet går före fart.
+**Kostnad (uppmätt i utvecklingsmiljön, release-bygge):**
 
-**Bibliotek:** RustCrypto (`ml-dsa`, `slh-dsa`, `p384`). ML-DSA- och SLH-DSA-biblioteken är inte oberoende granskade än (se F11). Det är en av anledningarna till att tre algoritmer krävs samtidigt.
+| | 256s + P-384 (v0.2) | 256f + P-521 (nu) |
+|---|---|---|
+| Signatur | 34 570 bytes | 54 670 bytes |
+| Tid att signera | ca 0,9 s | ca 0,1 s |
+| Tid att kontrollera | ca 2 ms | ca 9 ms |
+| Publik nyckel | 2 806 bytes | 2 842 bytes |
+| Aktiveringskort | 34 794 bytes | 54 894 bytes |
+
+Aktiveringskortet är för stort för en QR-kod (se F1 och F11). En avprickning tar nu ungefär 0,1 s extra i stället för en sekund.
+
+**Bibliotek:** RustCrypto (`ml-dsa`, `slh-dsa`, `p521`). ML-DSA- och SLH-DSA-biblioteken är inte oberoende granskade än (se F11). Det är en av anledningarna till att tre algoritmer krävs samtidigt.
 
 Kod: `votum-core/src/keys.rs`.
 
@@ -152,12 +164,16 @@ Kod: `votum-core/src/keys.rs`.
 
 **Beslut:** Allt som lämnar röstningsenheten (resultat, röstposter, använda kort, logg) krypteras till valnämnden och signeras av enheten innan det skrivs till USB-minnet:
 
-1. **Nyckelutbyte på två oberoende vägar:** ML-KEM-1024 (FIPS 203, högsta nivån) och ECDH P-384 med en engångsnyckel. Båda hemligheterna går in i HKDF-SHA-512 tillsammans med allt publikt i kuvertet.
+1. **Nyckelutbyte på tre oberoende vägar:** ML-KEM-1024 (FIPS 203, gitter), Classic McEliece 8192128 (felrättande koder, kategori 5) och ECDH P-521 med en engångsnyckel. Alla tre hemligheterna går in i HKDF-SHA-512 tillsammans med allt publikt i kuvertet. För att läsa kuvertet måste alla tre knäckas.
 2. **Kryptering i två lager:** AES-256-GCM inuti XChaCha20-Poly1305, med oberoende nycklar. Ett blockchiffer och ett strömchiffer.
 3. **Signatur utanpå** med hybridsignaturen i B14. Valnämnden kontrollerar signaturen innan något dekrypteras.
 4. Kuvertet är bundet till val, distrikt och enhet. Ett kuvert kan inte lämnas in som ett annat distrikts eller en annan enhets.
 
-**Varför:** "Spara nu, knäck senare": den som kopierar ett USB-minne i dag kan spara det tills en kvantdator finns. Röstposterna ska aldrig gå att läsa av fel person, inte heller om 30 år. Med ML-KEM-1024 och ECDH tillsammans måste båda knäckas. Två chifferlager med 256-bitars nycklar ger ungefär 128 bitars säkerhet var även mot Grovers algoritm.
+**Varför Classic McEliece (tillagt 2026-12-21):** Det är det äldsta kvantsäkra systemet (McEliece 1978) och har klarat över 45 års kryptoanalys. Det bygger på helt annan matematik än ML-KEM, så ett genombrott mot gitter påverkar det inte. NIST valde det inte som standard, men det håller på att standardiseras i ISO och rekommenderas av bland andra tyska BSI. Priset är storleken: valnämndens publika nyckel blir 1,36 MB. Det spelar ingen roll här, eftersom nyckeln bara läggs in i varje enhet en gång före valet och aldrig skickas över nätverk.
+
+**Storlekar (uppmätt):** valnämndens publika kuvertnyckel 1 359 578 bytes, varav 1 357 824 är McEliece. Varje kuvert har ungefär 57 kB fast overhead (mest enhetens signatur). Att skapa ett kuvert tar ca 0,1 s och att öppna det ca 0,08 s. Valnämndens nyckelpar tar ca 0,5 s att skapa.
+
+**Varför:** "Spara nu, knäck senare": den som kopierar ett USB-minne i dag kan spara det tills en kvantdator finns. Röstposterna ska aldrig gå att läsa av fel person, inte heller om 30 år. Med ML-KEM-1024, Classic McEliece och ECDH tillsammans måste alla tre knäckas. Två chifferlager med 256-bitars nycklar ger ungefär 128 bitars säkerhet var även mot Grovers algoritm.
 
 Samtidigt skriver enheten ut det signerade resultatet och loggens slut-hash i klartext för anslaget på dörren (B13). Anslaget innehåller inga röstposter och inga kort. Valnämnden kontrollerar att resultatet i kuvertet är exakt det som sattes upp.
 
@@ -195,5 +211,6 @@ Kod: `votum-core/src/hash.rs`.
 - NIST FIPS 203 (ML-KEM): https://csrc.nist.gov/pubs/fips/203/final
 - NIST FIPS 204 (ML-DSA): https://csrc.nist.gov/pubs/fips/204/final
 - NIST FIPS 205 (SLH-DSA): https://csrc.nist.gov/pubs/fips/205/final
+- Classic McEliece: https://classic.mceliece.org/
 - NSA CNSA 2.0: https://media.defense.gov/2022/Sep/07/2003071836/-1/-1/0/CSI_CNSA_2.0_FAQ_.PDF
 - ElectionGuard (USENIX Security 2024): https://www.usenix.org/conference/usenixsecurity24/presentation/benaloh

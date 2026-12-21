@@ -5,15 +5,20 @@
 //! | Algoritm               | Standard  | Vilar på                    | Kvantsäker |
 //! |------------------------|-----------|-----------------------------|------------|
 //! | ML-DSA-87              | FIPS 204  | gitterproblem (Module-LWE)  | ja         |
-//! | SLH-DSA-SHAKE-256s     | FIPS 205  | bara hashfunktionen SHAKE256| ja         |
-//! | ECDSA P-384 / SHA-384  | FIPS 186-5| elliptiska kurvor           | nej        |
+//! | SLH-DSA-SHAKE-256f     | FIPS 205  | bara hashfunktionen SHAKE256| ja         |
+//! | ECDSA P-521 / SHA-512  | FIPS 186-5| elliptiska kurvor           | nej        |
 //!
 //! Alla tre måste stämma. En angripare måste alltså knäcka gitterproblemet,
 //! hashfunktionen *och* (i dag) elliptiska kurvor för att förfalska något.
 //! ML-DSA-87 och SLH-DSA-256 är de högsta nivåerna i standarderna (NIST
 //! kategori 5, motsvarar AES-256). SLH-DSA är med för att den bara bygger på
 //! att hashfunktionen håller, det mest konservativa antagande som finns.
-//! P-384 är med för att den är beprövad och för att TPM 2.0 stöder den.
+//! P-521 är med för att elliptiska kurvor är beprövade i decennier. Den är
+//! den starkaste NIST-kurvan, ungefär 256 bitars klassisk säkerhet, och
+//! valdes framför Ed448 (ungefär 224 bitar).
+//!
+//! SLH-DSA körs i varianten 256f ("fast"): samma säkerhetsnivå som 256s men
+//! mycket snabbare signering, mot större signaturer.
 //!
 //! Varje delsignatur täcker också hela den sammansatta publika nyckeln, så
 //! att ingen kan klippa ut en delsignatur och sätta ihop den med en annan
@@ -23,8 +28,8 @@
 //! de skapas i TPM eller HSM och aldrig lämna den (B7).
 
 use ml_dsa::{EncodedVerifyingKey, Generate, Keypair, MlDsa87};
-use p384::ecdsa::signature::{Signer, Verifier};
-use slh_dsa::Shake256s;
+use p521::ecdsa::signature::{Signer, Verifier};
+use slh_dsa::Shake256f;
 
 use crate::enc::{Dec, Enc};
 use crate::error::Error;
@@ -38,8 +43,8 @@ const CTX: &[u8] = b"VOTUM/v2";
 /// Delnycklarna nollställs i minnet när de släpps.
 pub struct SigningKey {
     mldsa: ml_dsa::SigningKey<MlDsa87>,
-    slh: slh_dsa::SigningKey<Shake256s>,
-    ec: p384::ecdsa::SigningKey,
+    slh: slh_dsa::SigningKey<Shake256f>,
+    ec: p521::ecdsa::SigningKey,
     public: VerifyingKey,
 }
 
@@ -47,8 +52,8 @@ pub struct SigningKey {
 #[derive(Clone)]
 pub struct VerifyingKey {
     mldsa: ml_dsa::VerifyingKey<MlDsa87>,
-    slh: slh_dsa::VerifyingKey<Shake256s>,
-    ec: p384::ecdsa::VerifyingKey,
+    slh: slh_dsa::VerifyingKey<Shake256f>,
+    ec: p521::ecdsa::VerifyingKey,
     bytes: Vec<u8>,
 }
 
@@ -68,8 +73,8 @@ impl SigningKey {
     pub fn generate() -> Self {
         let mut r = rng::os();
         let mldsa = ml_dsa::SigningKey::<MlDsa87>::generate_from_rng(&mut r);
-        let slh = slh_dsa::SigningKey::<Shake256s>::new(&mut r);
-        let ec = p384::ecdsa::SigningKey::generate_from_rng(&mut r);
+        let slh = slh_dsa::SigningKey::<Shake256f>::new(&mut r);
+        let ec = p521::ecdsa::SigningKey::generate_from_rng(&mut r);
         let public = VerifyingKey::from_parts(
             mldsa.verifying_key(),
             slh.verifying_key(),
@@ -107,7 +112,7 @@ impl SigningKey {
             .try_sign_with_context(&m, CTX, Some(&opt_rand))
             .expect("SLH-DSA-signering")
             .to_vec();
-        let s3: p384::ecdsa::Signature = self.ec.sign(&m);
+        let s3: p521::ecdsa::Signature = self.ec.sign(&m);
         Enc::new("VOTUM/v2/hybridsignatur")
             .bytes(&s1)
             .bytes(&s2)
@@ -119,8 +124,8 @@ impl SigningKey {
 impl VerifyingKey {
     fn from_parts(
         mldsa: ml_dsa::VerifyingKey<MlDsa87>,
-        slh: slh_dsa::VerifyingKey<Shake256s>,
-        ec: p384::ecdsa::VerifyingKey,
+        slh: slh_dsa::VerifyingKey<Shake256f>,
+        ec: p521::ecdsa::VerifyingKey,
     ) -> Self {
         let bytes = Enc::new("VOTUM/v2/hybridnyckel")
             .bytes(&mldsa.encode())
@@ -164,8 +169,8 @@ impl VerifyingKey {
         d.finish().map_err(|_| Error::BadKey)?;
         let k1 = EncodedVerifyingKey::<MlDsa87>::try_from(k1).map_err(|_| Error::BadKey)?;
         let mldsa = ml_dsa::VerifyingKey::<MlDsa87>::decode(&k1);
-        let slh = slh_dsa::VerifyingKey::<Shake256s>::try_from(k2).map_err(|_| Error::BadKey)?;
-        let ec = p384::ecdsa::VerifyingKey::from_sec1_bytes(k3).map_err(|_| Error::BadKey)?;
+        let slh = slh_dsa::VerifyingKey::<Shake256f>::try_from(k2).map_err(|_| Error::BadKey)?;
+        let ec = p521::ecdsa::VerifyingKey::from_sec1_bytes(k3).map_err(|_| Error::BadKey)?;
         let key = VerifyingKey::from_parts(mldsa, slh, ec);
         // Bara en exakt, kanonisk kodning godkänns.
         if key.bytes != b {
@@ -182,8 +187,8 @@ impl VerifyingKey {
 
 type Sigs = (
     ml_dsa::Signature<MlDsa87>,
-    slh_dsa::Signature<Shake256s>,
-    p384::ecdsa::Signature,
+    slh_dsa::Signature<Shake256f>,
+    p521::ecdsa::Signature,
 );
 
 fn parse_sig(sig: &[u8]) -> Result<Sigs, Error> {
@@ -195,8 +200,8 @@ fn parse_sig(sig: &[u8]) -> Result<Sigs, Error> {
     d.finish().map_err(bad)?;
     Ok((
         ml_dsa::Signature::<MlDsa87>::try_from(s1).map_err(|_| Error::BadSignature)?,
-        slh_dsa::Signature::<Shake256s>::try_from(s2).map_err(|_| Error::BadSignature)?,
-        p384::ecdsa::Signature::from_slice(s3).map_err(|_| Error::BadSignature)?,
+        slh_dsa::Signature::<Shake256f>::try_from(s2).map_err(|_| Error::BadSignature)?,
+        p521::ecdsa::Signature::from_slice(s3).map_err(|_| Error::BadSignature)?,
     ))
 }
 

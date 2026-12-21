@@ -40,14 +40,14 @@
 | H14 | Väljaren läser inte sin utskrift | Tydlig uppmaning på skärm, stor klartext på valsedeln | B1 |
 | H15 | QR-koden säger något annat än klartexten | Revisionen läser klartexten, inte QR-koden | B8 |
 | H16 | Röstköp och tvång | Röstning sker bara i bås i vallokal, inget kvitto som visar valet | – |
-| H17 | USB-minnet läses, kopieras eller byts ut på vägen | Kuvert: ML-KEM-1024 + ECDH P-384, AES-256-GCM i XChaCha20-Poly1305, signerat och bundet till val, distrikt och enhet | B15 |
-| H18 | Kvantdator: förfalskade signaturer, eller "spara nu, knäck senare" | ML-DSA-87 + SLH-DSA-256s + P-384 där alla krävs, ML-KEM-1024 i kuvertet, 256-bitars chiffer, SHA-512 ‖ SHA3-512 | B14, B15, B16 |
-| H19 | Fel i ett kryptobibliotek | Varje skydd vilar på minst två oberoende algoritmer från olika familjer | B14, B15, B16 |
+| H17 | USB-minnet läses, kopieras eller byts ut på vägen | Kuvert: ML-KEM-1024 + Classic McEliece 8192128 + ECDH P-521, AES-256-GCM i XChaCha20-Poly1305, signerat och bundet till val, distrikt och enhet | B15 |
+| H18 | Kvantdator: förfalskade signaturer, eller "spara nu, knäck senare" | ML-DSA-87 + SLH-DSA-256f + P-521 där alla krävs, ML-KEM-1024 och Classic McEliece i kuvertet, 256-bitars chiffer, SHA-512 ‖ SHA3-512 | B14, B15, B16 |
+| H19 | Fel i ett kryptobibliotek | Signaturer och nyckelutbyte vilar på tre oberoende algoritmer från olika matematiska familjer, chiffret och hashen på två | B14, B15, B16 |
 
 ## Kända svagheter
 
 - H12 och H14 går att minska men inte ta bort. De är skälet till att pappret är rösten.
 - En prototyp i virtuella maskiner säger inget om fysisk säkerhet (förseglingar, transport, lagring).
 - Hotmodellen är inte granskad av någon utomstående.
-- Biblioteken för ML-DSA, SLH-DSA och ML-KEM är inte oberoende granskade (F11). H19 är skälet till att de aldrig används ensamma.
+- Biblioteken för ML-DSA, SLH-DSA, ML-KEM och Classic McEliece är inte oberoende granskade (F11). H19 är skälet till att de aldrig används ensamma.
 - Kvantsäkerheten gäller kryptografin. Den skyddar inte mot H1, H11 eller H12, där pappret fortfarande är facit.

@@ -6,13 +6,17 @@ description = "VOTUM – kärnan: aktiveringskort, röstposter, hashkedjad logg,
 publish = false
 
 [dependencies]
-# Ingen egen kryptografi. Alla primitiver kommer från RustCrypto.
-# Signaturer: ML-DSA-87 + SLH-DSA-SHAKE-256s + ECDSA P-384, alla tre krävs (B14).
+# Ingen egen kryptografi. Primitiverna kommer från RustCrypto och classic-mceliece-rust.
+# Signaturer: ML-DSA-87 + SLH-DSA-SHAKE-256f + ECDSA P-521, alla tre krävs (B14).
 ml-dsa = "0.1"
 slh-dsa = "0.2"
-p384 = { version = "0.14", default-features = false, features = ["ecdsa", "ecdh", "std"] }
-# Kryptering av exporten: ML-KEM-1024 + ECDH P-384, sedan AES-256-GCM i XChaCha20-Poly1305 (B15).
+p521 = { version = "0.14", default-features = false, features = ["ecdsa", "ecdh", "std"] }
+# Kryptering av exporten: ML-KEM-1024 + Classic McEliece 8192128 + ECDH P-521,
+# sedan AES-256-GCM i XChaCha20-Poly1305 (B15).
 ml-kem = "0.3"
+classic-mceliece-rust = { version = "3.1", default-features = false, features = ["alloc", "zeroize", "mceliece8192128f"] }
+# classic-mceliece-rust använder den äldre rand_core 0.6. Bara operativsystemets slump används.
+rand_core_06 = { package = "rand_core", version = "0.6", features = ["getrandom"] }
 aes-gcm = "0.11"
 chacha20poly1305 = "0.11"
 hkdf = "0.13"

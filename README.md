@@ -16,7 +16,7 @@ Ett koncept för säkra, digitala röstningsstationer i fysiska vallokaler. Inte
 - **Valhemlighet:** identitet och röst finns aldrig i samma maskin.
 - **Mjukvaruoberoende:** ett fel i koden kan inte ändra resultatet utan att det syns i pappret.
 - **Offline:** röstningsenheten har inget nätverk.
-- **Kvantsäker kryptografi, med marginal:** varje signatur är ML-DSA-87 + SLH-DSA-256s + ECDSA P-384, och alla tre krävs. Exporten krypteras med ML-KEM-1024 + ECDH P-384 och två chifferlager (AES-256-GCM och XChaCha20-Poly1305). Hashar är SHA-512 och SHA3-512 bredvid varandra. Se B14–B16.
+- **Kvantsäker kryptografi, med marginal:** varje signatur är ML-DSA-87 + SLH-DSA-256f + ECDSA P-521, och alla tre krävs. Exporten krypteras med ML-KEM-1024 + Classic McEliece 8192128 + ECDH P-521 och två chifferlager (AES-256-GCM och XChaCha20-Poly1305). Hashar är SHA-512 och SHA3-512 bredvid varandra. Se B14–B16.
 - **Öppet:** all kod och dokumentation går att granska.
 - **Reservrutin:** går något fel fortsätter röstningen med vanliga valsedlar.
 
@@ -37,7 +37,7 @@ Debian 13, minimal skrivskyddad avbild, Secure Boot, TPM 2.0, AppArmor. Kärnan 
 ## Köra
 
 ```
-cargo test                              # alla tester, även de som försöker fuska (ca 2 min)
+cargo test                              # alla tester, även de som försöker fuska (under en minut)
 cargo run --release --bin votum-demo    # ett litet låtsasval från början till slut
 ```
 

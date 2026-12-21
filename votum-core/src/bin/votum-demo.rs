@@ -27,8 +27,8 @@ fn main() {
 
     // Före valet: nycklar skapas, valnämnden registrerar de publika.
     println!("Kryptografi (B14–B16):");
-    println!("  Signaturer: ML-DSA-87 + SLH-DSA-SHAKE-256s + ECDSA P-384, alla tre krävs");
-    println!("  Kuvert:     ML-KEM-1024 + ECDH P-384 -> HKDF-SHA-512");
+    println!("  Signaturer: ML-DSA-87 + SLH-DSA-SHAKE-256f + ECDSA P-521, alla tre krävs");
+    println!("  Kuvert:     ML-KEM-1024 + Classic McEliece 8192128 + ECDH P-521 -> HKDF-SHA-512");
     println!("              AES-256-GCM inuti XChaCha20-Poly1305");
     println!("  Hash:       SHA-512 ‖ SHA3-512\n");
 
@@ -42,8 +42,12 @@ fn main() {
     println!("  Röstlängdsstationen: {}", station_pub.fingerprint());
     println!("  Röstningsenheten:    {}", device_pub.fingerprint());
     println!(
-        "  Publik nyckel:       {} bytes\n",
+        "  Publik signeringsnyckel:          {} bytes",
         device_pub.to_bytes().len()
+    );
+    println!(
+        "  Valnämndens publika kuvertnyckel: {} bytes\n",
+        board_key.public_key().to_bytes().len()
     );
 
     let mut device = VotingDevice::open(
