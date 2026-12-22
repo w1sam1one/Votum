@@ -1,6 +1,6 @@
-# VOTUM – arkitekturbeslut (v0.5)
+# VOTUM – arkitekturbeslut (v0.6)
 
-Datum: 2026-12-18. Status: förslag, gäller tills Wisam ändrar dem.
+Datum: 2026-12-18, senast ändrat 2026-12-22 (B17–B19). Status: förslag, gäller tills Wisam ändrar dem.
 
 Regeln bakom varje beslut: **när två alternativ finns väljs det som är säkrast, även om det är långsammare eller svårare att bygga.**
 
@@ -142,7 +142,7 @@ Det nyttiga med blockchain, att ingen kan ändra historiken obemärkt, ger den h
 
 **SLH-DSA i varianten 256f (ändrat 2026-12-21):** 256f och 256s har samma säkerhetsnivå (kategori 5). Skillnaden är bara avvägningen: 256f signerar ungefär nio gånger snabbare men ger större signaturer.
 
-Varje delsignatur täcker också hela den sammansatta publika nyckeln, så att ingen kan klippa ut en delsignatur och sätta ihop den med en annan nyckel. ML-DSA och SLH-DSA körs i slumpade ("hedged") varianter med kontextsträngen `VOTUM/v2`.
+Varje delsignatur täcker också hela den sammansatta publika nyckeln, så att ingen kan klippa ut en delsignatur och sätta ihop den med en annan nyckel. ML-DSA och SLH-DSA körs i slumpade ("hedged") varianter med kontextsträngen `VOTUM/v3`.
 
 **Kostnad (uppmätt i utvecklingsmiljön, release-bygge):**
 
@@ -191,12 +191,48 @@ Resultatet innehåller nu dubbelhashen av hela urnan och alla använda kort. Val
 
 Kod: `votum-core/src/hash.rs`.
 
+## B17. Enheten sparar allt krypterat och glömmer inget vid omstart
+
+**Beslut:** Varje händelse sparas på disken innan enheten svarar. Ett kort är alltså sparat som använt innan väljaren får rösta, och en röst är sparad innan valsedeln skrivs ut.
+
+- **Ny nyckel varje gång.** Hela tillståndet skrivs till en ny fil med en ny slumpad nyckel, i samma två chifferlager som kuvertet (B15). Nyckeln läggs i en *nyckelplats* och ersätter den förra. Det bytet gör ändringen giltig, så ett strömavbrott lämnar aldrig ett halvt tillstånd.
+- **Gamla filer går inte att läsa.** Annars kunde två versioner efter varandra jämföras och visa i vilken ordning rösterna lades, vilket är skälet till att ZFS-snapshots ströks i B4. Det går inte heller att lägga tillbaka en gammal fil för att få använda kort att fungera igen.
+- **Filstorleken avslöjar inte valet.** Valet sparas som ett nummer, inte som partiets namn.
+- **Enheten kan inte börja om.** Finns det redan ett val i lagringen vägrar den starta ett nytt, och en stängd enhet lämnar bara ut samma kuvert igen.
+- **Misslyckas en sparning stannar enheten** tills den har startats om.
+- **Väljare i båset vid ett avbrott:** sessionen räknas som avbruten, eftersom någon annan kan ha gått in. Kortet är förbrukat och personalen använder reservrutinen.
+
+**Begränsningar:**
+- I prototypen är nyckelplatsen en fil. Den som kan kopiera och lägga tillbaka både den och tillståndet kan spela tillbaka tiden, och på ett SSD kan gamla nycklar ligga kvar. På riktig hårdvara ska nyckelplatsen vara TPM:ens skyddade minne.
+- Korten ligger i egna filer. Filsystemets tider kan visa när ett kort användes, men inte vad någon röstade på.
+- Bryts strömmen mellan sparning och utskrift finns en digital röst utan papper. Då stämmer inte urnkontrollen i B19, och pappret gäller.
+
+Kod: `votum-core/src/storage.rs`, `votum-core/src/device.rs`.
+
+## B18. Valsedeln signeras av valnämnden
+
+**Beslut:** Valnämnden signerar valdefinitionen (val, distrikt och alternativen i ordning) med hybridsignaturen i B14. Enheten startar inte utan en giltig signatur. Hashen av valsedeln ingår i varje aktiveringskort, i resultatet och i kuvertet.
+
+**Varför:** Tidigare jämfördes bara namnet på valet och distriktet. En enhet med fel partilista tog emot kort som vanligt, och felet syntes först efter stängning. Nu avvisar enheten korten direkt om dess valsedel skiljer sig från stationens, även när bara ordningen är en annan.
+
+Kod: `votum-core/src/election.rs`.
+
+## B19. Hela distriktet kontrolleras på en gång
+
+**Beslut:** Valnämnden kontrollerar alla distriktets enheter tillsammans. Kontrollen kräver att varje registrerad enhet har lämnat in exakt ett resultat, att inget kort har använts i mer än en enhet, och att antalet pappersvalsedlar i urnan är lika med antalet digitala röster (B8).
+
+**Varför:** Enheterna är offline och vet inte vad som händer i de andra. Ett kopierat kort kunde därför ge en röst i varje enhet, och kontrollen av en enhet i taget godkände båda. Totalsummorna räcker inte: om en annan väljare hämtar ett kort men aldrig röstar går alla summor ihop.
+
+**Begränsning:** Dubbelröstningen upptäcks efter stängning, den stoppas inte i båset. Då går det inte att se vilken pappersvalsedel som är den extra. För att stoppa den direkt måste kortet bindas till en bestämd enhet när det lämnas ut, eller ligga på ett chip som inte går att kopiera (F1, F12).
+
+Kod: `votum-core/src/board.rs`.
+
 ---
 
 ## Byggordning
 
 1. Datamodell och hotmodell (dokument).
-2. `votum-core` i Rust: aktiveringskort, röstpost, signering, hashkedjad logg, räkning, valnämndens kontroll. Tester. **Klart i v0.1.** Kvantsäker kryptografi (B14–B16). **Klart i v0.2.**
+2. `votum-core` i Rust: aktiveringskort, röstpost, signering, hashkedjad logg, räkning, valnämndens kontroll. Tester. **Klart i v0.1.** Kvantsäker kryptografi (B14–B16). **Klart i v0.2.** Krypterad lagring, signerad valsedel och kontroll av hela distriktet (B17–B19). **Klart i v0.3.**
 3. Röstlängdsstation och aktiveringskort (simulerat med fil/QR).
 4. Röstningsenhet med pekskärmsgränssnitt och utskrift till PDF.
 5. Valnämndsnod: verifiering, räkning, revisionsrapport.

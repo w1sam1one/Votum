@@ -1,13 +1,16 @@
-//! Kör ett litet låtsasval från början till slut i minnet.
+//! Kör ett litet låtsasval från början till slut, med ett strömavbrott på vägen.
 //!
 //! `cargo run --release --bin votum-demo`
 
+use std::sync::Arc;
 use std::time::Instant;
 
-use votum_core::device::VotingDevice;
+use votum_core::board::Counted;
+use votum_core::device::{Config, Resumed, VotingDevice};
 use votum_core::hash;
 use votum_core::keys::SigningKey;
 use votum_core::kuvert::BoardSecretKey;
+use votum_core::storage::{FileKeySlot, Storage};
 use votum_core::{board, tally, Election};
 
 fn main() {
@@ -34,7 +37,8 @@ fn main() {
 
     let t = Instant::now();
     let station_key = SigningKey::generate();
-    let device_key = SigningKey::generate();
+    let device_key = Arc::new(SigningKey::generate());
+    let signer_key = SigningKey::generate();
     let board_key = BoardSecretKey::generate();
     let station_pub = station_key.verifying_key();
     let device_pub = device_key.verifying_key();
@@ -50,14 +54,23 @@ fn main() {
         board_key.public_key().to_bytes().len()
     );
 
-    let mut device = VotingDevice::open(
-        election.clone(),
-        station_pub.clone(),
-        device_key,
-        board_key.public_key(),
-    );
+    // Valnämnden signerar valsedeln. Enheten startar inte utan den.
+    let config = Config {
+        ballot: election.clone().sign(&signer_key),
+        board_signer: signer_key.verifying_key(),
+        station: station_pub.clone(),
+        board: board_key.public_key(),
+    };
+    let dir = std::env::temp_dir().join(format!("votum-demo-{}", std::process::id()));
+    let storage = || {
+        let slot = FileKeySlot::new(dir.join("nyckelplats"));
+        Storage::new(&dir, Box::new(slot)).expect("lagring")
+    };
+    let mut device = VotingDevice::open(config.clone(), device_key.clone(), storage())
+        .expect("signerad valsedel");
     let mut stubs = Vec::new();
     let mut checked_off = 0u64;
+    let mut paper_ballots = 0u64;
 
     // Valdagen. Väljarna har inga namn här: enheten ser dem aldrig.
     let wishes = ["Robert", "Johan", "Robert", "Simon", "Robert", "Johan"];
@@ -73,6 +86,7 @@ fn main() {
         // Båset: kortet in, val på skärmen, valsedel ut.
         let session = device.activate(card).expect("äkta kort");
         let ballot = device.cast(session, wish).expect("giltigt val");
+        paper_ballots += 1;
         println!(
             "Valsedel utskriven: {:<7} nr {}",
             ballot.choice,
@@ -86,13 +100,22 @@ fn main() {
         card_size
     );
 
+    // Strömavbrott. Enheten läser in det krypterade tillståndet och fortsätter.
+    drop(device);
+    let Resumed::Open(mut device) =
+        VotingDevice::resume(config, device_key, storage()).expect("sparat tillstånd")
+    else {
+        unreachable!("enheten är inte stängd")
+    };
+    println!("\nStrömavbrott och omstart: röster och använda kort finns kvar.");
+
     // Två försök att fuska.
     let (card, stub) = tally::issue(&election, &station_key);
     stubs.push(stub);
     checked_off += 1;
     let copy = card.clone();
     let session = device.activate(card).expect("äkta kort");
-    device.abandon(session);
+    device.abandon(session).expect("lagring");
     println!(
         "\nKopierat kort används igen: {}",
         device.activate(copy).unwrap_err()
@@ -105,7 +128,8 @@ fn main() {
     );
 
     // Stängning: enheten räknar, signerar och krypterar.
-    let closing = device.close();
+    let closing = device.close().expect("lagring");
+    let _ = std::fs::remove_dir_all(&dir);
     let posted = &closing.posted;
     println!("\nAnslag på dörren (signerat, i klartext):");
     for (choice, n) in &posted.counts {
@@ -139,10 +163,13 @@ fn main() {
     let report = board::verify(
         &election,
         &station_pub,
-        &device_pub,
-        &export,
+        &[device_pub],
+        &[export],
         &stubs,
-        checked_off,
+        Counted {
+            checked_off,
+            paper_ballots,
+        },
     );
     println!(
         "Valnämndens kontroll: {}",

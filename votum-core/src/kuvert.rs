@@ -25,21 +25,17 @@
 //!
 //! Varje kuvert har egna nycklar, så nonce kan härledas och aldrig upprepas.
 
-use aes_gcm::aead::{Aead, KeyInit, Payload};
-use aes_gcm::Aes256Gcm;
-use chacha20poly1305::XChaCha20Poly1305;
 use classic_mceliece_rust as mceliece;
-use hkdf::Hkdf;
 use ml_kem::kem::{Decapsulate, Encapsulate, Kem, KeyExport, TryKeyInit};
 use ml_kem::MlKem1024;
 use p521::ecdh::EphemeralSecret;
 use p521::elliptic_curve::Generate;
-use sha2::Sha512;
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroizing;
 
 use crate::enc::{Dec, Enc};
 use crate::error::Error;
 use crate::keys::{SigningKey, VerifyingKey};
+use crate::lager::LayerKeys;
 use crate::rng;
 
 /// Valnämndens privata krypteringsnyckel.
@@ -98,7 +94,7 @@ impl BoardPublicKey {
         mce: mceliece::PublicKey<'static>,
         ec: p521::PublicKey,
     ) -> Self {
-        let bytes = Enc::new("VOTUM/v2/kuvertnyckel")
+        let bytes = Enc::new("VOTUM/v3/kuvertnyckel")
             .bytes(&kem.to_bytes())
             .bytes(mce.as_ref())
             .bytes(&ec.to_sec1_bytes())
@@ -119,7 +115,7 @@ impl BoardPublicKey {
     /// Läser en nyckel från bytes.
     pub fn from_bytes(b: &[u8]) -> Result<Self, Error> {
         let bad = |_| Error::BadKey;
-        let mut d = Dec::new("VOTUM/v2/kuvertnyckel", b).map_err(bad)?;
+        let mut d = Dec::new("VOTUM/v3/kuvertnyckel", b).map_err(bad)?;
         let k1 = d.bytes().map_err(bad)?;
         let k2 = d.bytes().map_err(bad)?;
         let k3 = d.bytes().map_err(bad)?;
@@ -152,7 +148,7 @@ pub struct Sealed {
 impl Sealed {
     /// Hela kuvertet som bytes, så som det skrivs till USB-minnet.
     pub fn to_bytes(&self) -> Vec<u8> {
-        Enc::new("VOTUM/v2/kuvertfil")
+        Enc::new("VOTUM/v3/kuvertfil")
             .bytes(&self.body)
             .bytes(&self.sig)
             .finish()
@@ -160,7 +156,7 @@ impl Sealed {
 
     /// Läser ett kuvert från bytes.
     pub fn from_bytes(b: &[u8]) -> Result<Self, Error> {
-        let mut d = Dec::new("VOTUM/v2/kuvertfil", b)?;
+        let mut d = Dec::new("VOTUM/v3/kuvertfil", b)?;
         let body = d.bytes()?.to_vec();
         let sig = d.bytes()?.to_vec();
         d.finish()?;
@@ -168,29 +164,15 @@ impl Sealed {
     }
 }
 
-/// Nycklar och nonce för de två lagren, härledda ur båda delhemligheterna.
-struct LayerKeys(Zeroizing<[u8; 32 + 12 + 32 + 24]>);
-
-impl LayerKeys {
-    fn derive(kem_secret: &[u8], mce_secret: &[u8], ec_secret: &[u8], header: &[u8]) -> Self {
-        let mut ikm = Zeroizing::new(Vec::with_capacity(
-            kem_secret.len() + mce_secret.len() + ec_secret.len(),
-        ));
-        ikm.extend_from_slice(kem_secret);
-        ikm.extend_from_slice(mce_secret);
-        ikm.extend_from_slice(ec_secret);
-        let hk = Hkdf::<Sha512>::new(Some(b"VOTUM/v2/kuvert/hkdf-salt"), &ikm);
-        let mut okm = Zeroizing::new([0u8; 100]);
-        hk.expand(header, okm.as_mut())
-            .expect("100 bytes ryms i HKDF-SHA-512");
-        LayerKeys(okm)
-    }
-    fn aes(&self) -> (&[u8], &[u8]) {
-        (&self.0[..32], &self.0[32..44])
-    }
-    fn xchacha(&self) -> (&[u8], &[u8]) {
-        (&self.0[44..76], &self.0[76..100])
-    }
+/// Härleder nycklarna för de två lagren ur alla tre delhemligheterna.
+fn layer_keys(kem_secret: &[u8], mce_secret: &[u8], ec_secret: &[u8], header: &[u8]) -> LayerKeys {
+    let mut ikm = Zeroizing::new(Vec::with_capacity(
+        kem_secret.len() + mce_secret.len() + ec_secret.len(),
+    ));
+    ikm.extend_from_slice(kem_secret);
+    ikm.extend_from_slice(mce_secret);
+    ikm.extend_from_slice(ec_secret);
+    LayerKeys::derive(&ikm, b"VOTUM/v3/kuvert/hkdf-salt", header)
 }
 
 fn header(
@@ -201,8 +183,8 @@ fn header(
     eph: &[u8],
 ) -> Vec<u8> {
     // Mottagarens nyckel ingår som dubbelhash: den är 1,3 MB.
-    let to = crate::hash::hash("VOTUM/v2/kuvertmottagare", &recipient.bytes);
-    Enc::new("VOTUM/v2/kuvert")
+    let to = crate::hash::hash("VOTUM/v3/kuvertmottagare", &recipient.bytes);
+    Enc::new("VOTUM/v3/kuvert")
         .bytes(context)
         .bytes(&to)
         .bytes(kem_ct)
@@ -228,32 +210,11 @@ pub fn seal(
     let eph_pub = eph.public_key().to_sec1_bytes();
     let ec_ss = eph.diffie_hellman(&recipient.ec);
     let head = header(context, recipient, &kem_ct, mce_ct.as_ref(), &eph_pub);
-    let keys = LayerKeys::derive(&kem_ss, mce_ss.as_ref(), ec_ss.raw_secret_bytes(), &head);
+    let keys = layer_keys(&kem_ss, mce_ss.as_ref(), ec_ss.raw_secret_bytes(), &head);
 
-    let (k1, n1) = keys.aes();
-    let inner = Aes256Gcm::new_from_slice(k1)
-        .expect("32 bytes")
-        .encrypt(
-            n1.try_into().expect("12 bytes"),
-            Payload {
-                msg: plaintext,
-                aad: &head,
-            },
-        )
-        .expect("AES-256-GCM");
-    let (k2, n2) = keys.xchacha();
-    let outer = XChaCha20Poly1305::new_from_slice(k2)
-        .expect("32 bytes")
-        .encrypt(
-            n2.try_into().expect("24 bytes"),
-            Payload {
-                msg: &inner,
-                aad: &head,
-            },
-        )
-        .expect("XChaCha20-Poly1305");
+    let outer = keys.encrypt(plaintext, &head);
 
-    let body = Enc::new("VOTUM/v2/kuvertkropp")
+    let body = Enc::new("VOTUM/v3/kuvertkropp")
         .bytes(&head)
         .bytes(&outer)
         .finish();
@@ -273,19 +234,19 @@ pub fn open(
 ) -> Result<Vec<u8>, Error> {
     sender.verify(&sealed.body, &sealed.sig)?;
 
-    let mut d = Dec::new("VOTUM/v2/kuvertkropp", &sealed.body)?;
+    let mut d = Dec::new("VOTUM/v3/kuvertkropp", &sealed.body)?;
     let head = d.bytes()?;
     let outer = d.bytes()?;
     d.finish()?;
 
-    let mut h = Dec::new("VOTUM/v2/kuvert", head)?;
+    let mut h = Dec::new("VOTUM/v3/kuvert", head)?;
     let ctx = h.bytes()?;
     let to = h.bytes()?;
     let kem_ct = h.bytes()?;
     let mce_ct = h.bytes()?;
     let eph = h.bytes()?;
     h.finish()?;
-    let me = crate::hash::hash("VOTUM/v2/kuvertmottagare", &recipient.public.bytes);
+    let me = crate::hash::hash("VOTUM/v3/kuvertmottagare", &recipient.public.bytes);
     if ctx != context || to != me.as_slice() {
         return Err(Error::Decrypt);
     }
@@ -299,32 +260,9 @@ pub fn open(
     let mce_ss = mceliece::decapsulate_boxed(&mce_ct.into(), &recipient.mce);
     let eph = p521::PublicKey::from_sec1_bytes(eph).map_err(|_| Error::Decrypt)?;
     let ec_ss = p521::ecdh::diffie_hellman(recipient.ec.to_nonzero_scalar(), eph.as_affine());
-    let keys = LayerKeys::derive(&kem_ss, mce_ss.as_ref(), ec_ss.raw_secret_bytes(), head);
+    let keys = layer_keys(&kem_ss, mce_ss.as_ref(), ec_ss.raw_secret_bytes(), head);
 
-    let (k2, n2) = keys.xchacha();
-    let mut inner = XChaCha20Poly1305::new_from_slice(k2)
-        .map_err(|_| Error::Decrypt)?
-        .decrypt(
-            n2.try_into().map_err(|_| Error::Decrypt)?,
-            Payload {
-                msg: outer,
-                aad: head,
-            },
-        )
-        .map_err(|_| Error::Decrypt)?;
-    let (k1, n1) = keys.aes();
-    let plain = Aes256Gcm::new_from_slice(k1)
-        .map_err(|_| Error::Decrypt)?
-        .decrypt(
-            n1.try_into().map_err(|_| Error::Decrypt)?,
-            Payload {
-                msg: &inner,
-                aad: head,
-            },
-        )
-        .map_err(|_| Error::Decrypt);
-    inner.zeroize();
-    plain
+    keys.decrypt(outer, head)
 }
 
 impl std::fmt::Debug for BoardSecretKey {
@@ -335,7 +273,7 @@ impl std::fmt::Debug for BoardSecretKey {
 
 impl std::fmt::Debug for BoardPublicKey {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let d = crate::hash::hash("VOTUM/v2/nyckelavtryck", &self.bytes);
+        let d = crate::hash::hash("VOTUM/v3/nyckelavtryck", &self.bytes);
         write!(f, "BoardPublicKey({})", crate::hash::fingerprint(&d))
     }
 }
@@ -433,14 +371,14 @@ mod tests {
         // McEliece, ECDH) känner den ändå inte den tredje hemligheten, och
         // då blir nycklarna helt andra.
         let parts = [vec![1u8; 32], vec![2u8; 32], vec![3u8; 66]];
-        let base = LayerKeys::derive(&parts[0], &parts[1], &parts[2], b"h");
+        let base = layer_keys(&parts[0], &parts[1], &parts[2], b"h");
         for i in 0..3 {
             let mut p = parts.clone();
             p[i][0] ^= 1;
-            let other = LayerKeys::derive(&p[0], &p[1], &p[2], b"h");
+            let other = layer_keys(&p[0], &p[1], &p[2], b"h");
             assert_ne!(base.0[..], other.0[..], "del {i}");
         }
-        let other = LayerKeys::derive(&parts[0], &parts[1], &parts[2], b"annan rubrik");
+        let other = layer_keys(&parts[0], &parts[1], &parts[2], b"annan rubrik");
         assert_ne!(base.0[..], other.0[..]);
     }
 

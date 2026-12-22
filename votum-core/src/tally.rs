@@ -46,7 +46,7 @@ pub struct VoterHalf {
     pub half: [u8; SECRET_LEN],
     /// Stämpeln över rivkanten: dubbelhashen av hela hemligheten.
     pub seal: Digest,
-    /// Stationens hybridsignatur över val, distrikt, kort-id och stämpel.
+    /// Stationens hybridsignatur över valsedelns hash, kort-id och stämpel.
     pub sig: Vec<u8>,
 }
 
@@ -60,9 +60,8 @@ pub struct Stub {
 }
 
 fn seal_message(election: &Election, id: &CardId, seal: &Digest) -> Vec<u8> {
-    Enc::new("VOTUM/v2/aktiveringskort")
-        .bytes(election.election_id().as_bytes())
-        .bytes(election.district().as_bytes())
+    Enc::new("VOTUM/v3/aktiveringskort")
+        .bytes(&election.digest())
         .bytes(id)
         .bytes(seal)
         .finish()
@@ -71,7 +70,7 @@ fn seal_message(election: &Election, id: &CardId, seal: &Digest) -> Vec<u8> {
 fn seal_of(id: &CardId, secret: &[u8; SECRET_LEN]) -> Digest {
     // Kort-id ingår, så att en stämpel inte kan flyttas till ett annat kort.
     hash::hash(
-        "VOTUM/v2/rivkant",
+        "VOTUM/v3/rivkant",
         &Enc::new("rivkant").bytes(id).bytes(secret).finish(),
     )
 }
