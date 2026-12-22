@@ -26,6 +26,8 @@ pub enum Event {
     BallotCast,
     /// Väljaren lämnade båset utan att rösta.
     SessionAbandoned,
+    /// Enheten startades om och läste in det sparade tillståndet.
+    Restarted,
     /// Enheten stängdes.
     Closed,
 }
@@ -38,6 +40,7 @@ impl Event {
             Event::CardRejected => "kort-avvisat",
             Event::BallotCast => "rost-lagd",
             Event::SessionAbandoned => "session-avbruten",
+            Event::Restarted => "omstartad",
             Event::Closed => "stangd",
         }
     }
@@ -49,6 +52,7 @@ impl Event {
             Event::CardRejected,
             Event::BallotCast,
             Event::SessionAbandoned,
+            Event::Restarted,
             Event::Closed,
         ]
         .into_iter()
@@ -72,7 +76,7 @@ pub struct Entry {
 
 fn entry_hash(seq: u64, event: Event, prev: &Digest) -> Digest {
     hash::hash(
-        "VOTUM/v2/logg",
+        "VOTUM/v3/logg",
         &Enc::new("rad")
             .u64(seq)
             .bytes(event.code().as_bytes())
@@ -122,6 +126,18 @@ impl Log {
             prev,
             hash,
         });
+    }
+
+    /// Återställer en sparad logg. Kedjan kontrolleras.
+    pub(crate) fn from_entries(entries: Vec<Entry>) -> Result<Self, Error> {
+        let head = entries.last().map(|e| e.hash).unwrap_or([0u8; LEN]);
+        verify_chain(&entries, &head)?;
+        Ok(Log { entries })
+    }
+
+    /// Raderna.
+    pub(crate) fn entries(&self) -> &[Entry] {
+        &self.entries
     }
 
     /// Hashen av sista raden (nollor om loggen är tom).

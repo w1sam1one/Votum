@@ -15,3 +15,4 @@ Varje punkt är tänkt som en egen tråd (GitHub-issue). Tills svar finns gälle
 | F9 | Vilken riktig hårdvara (TPM, ECC-minne, utan trådlösa kretsar)? | Väntar till steg 7 |
 | F10 | Målgrupp för prototypen: valnämnder, inkubatorn eller jobbansökningar? | Styr hur mycket som läggs på gränssnitt kontra dokumentation |
 | F11 | Granskade bibliotek för ML-DSA, SLH-DSA, ML-KEM och Classic McEliece? RustCrypto-implementationerna och `classic-mceliece-rust` är inte oberoende granskade, och TPM 2.0 har inte stöd för ML-DSA än | RustCrypto i prototypen, alltid tillsammans med en klassisk algoritm (B14, B15). Byt till en FIPS 140-3-validerad modul (t.ex. AWS-LC) eller en HSM med PQC-stöd före riktig hårdvara |
+| F12 | Ska aktiveringskortet bindas till en bestämd enhet när det lämnas ut, så att ett kopierat kort stoppas direkt? Det kräver att personalen väljer bås åt väljaren | Kortet gäller i hela distriktet, och kopior upptäcks av valnämnden (B19) |

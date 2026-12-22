@@ -37,7 +37,7 @@ use crate::rng;
 
 /// Kontextsträng för ML-DSA och SLH-DSA (FIPS 204/205), så att signaturerna
 /// inte kan återanvändas av något annat system med samma nyckel.
-const CTX: &[u8] = b"VOTUM/v2";
+const CTX: &[u8] = b"VOTUM/v3";
 
 /// Privat nyckel. Går inte att skriva ut eller kopiera ut ur typen.
 /// Delnycklarna nollställs i minnet när de släpps.
@@ -65,7 +65,7 @@ impl PartialEq for VerifyingKey {
 impl Eq for VerifyingKey {}
 
 fn bound_message(key: &[u8], msg: &[u8]) -> Vec<u8> {
-    Enc::new("VOTUM/v2/signatur").bytes(key).bytes(msg).finish()
+    Enc::new("VOTUM/v3/signatur").bytes(key).bytes(msg).finish()
 }
 
 impl SigningKey {
@@ -113,7 +113,7 @@ impl SigningKey {
             .expect("SLH-DSA-signering")
             .to_vec();
         let s3: p521::ecdsa::Signature = self.ec.sign(&m);
-        Enc::new("VOTUM/v2/hybridsignatur")
+        Enc::new("VOTUM/v3/hybridsignatur")
             .bytes(&s1)
             .bytes(&s2)
             .bytes(&s3.to_bytes())
@@ -127,7 +127,7 @@ impl VerifyingKey {
         slh: slh_dsa::VerifyingKey<Shake256f>,
         ec: p521::ecdsa::VerifyingKey,
     ) -> Self {
-        let bytes = Enc::new("VOTUM/v2/hybridnyckel")
+        let bytes = Enc::new("VOTUM/v3/hybridnyckel")
             .bytes(&mldsa.encode())
             .bytes(&slh.to_bytes())
             .bytes(&ec.to_sec1_bytes())
@@ -162,7 +162,7 @@ impl VerifyingKey {
 
     /// Läser en nyckel från bytes.
     pub fn from_bytes(b: &[u8]) -> Result<Self, Error> {
-        let mut d = Dec::new("VOTUM/v2/hybridnyckel", b).map_err(|_| Error::BadKey)?;
+        let mut d = Dec::new("VOTUM/v3/hybridnyckel", b).map_err(|_| Error::BadKey)?;
         let k1 = d.bytes().map_err(|_| Error::BadKey)?;
         let k2 = d.bytes().map_err(|_| Error::BadKey)?;
         let k3 = d.bytes().map_err(|_| Error::BadKey)?;
@@ -181,7 +181,7 @@ impl VerifyingKey {
 
     /// Kort fingeravtryck av nyckeln, för protokoll och registrering.
     pub fn fingerprint(&self) -> String {
-        crate::hash::fingerprint(&crate::hash::hash("VOTUM/v2/nyckelavtryck", &self.bytes))
+        crate::hash::fingerprint(&crate::hash::hash("VOTUM/v3/nyckelavtryck", &self.bytes))
     }
 }
 
@@ -193,7 +193,7 @@ type Sigs = (
 
 fn parse_sig(sig: &[u8]) -> Result<Sigs, Error> {
     let bad = |_| Error::BadSignature;
-    let mut d = Dec::new("VOTUM/v2/hybridsignatur", sig).map_err(bad)?;
+    let mut d = Dec::new("VOTUM/v3/hybridsignatur", sig).map_err(bad)?;
     let s1 = d.bytes().map_err(bad)?;
     let s2 = d.bytes().map_err(bad)?;
     let s3 = d.bytes().map_err(bad)?;
@@ -246,8 +246,8 @@ mod tests {
 
     /// Byter ut en delsignatur mot motsvarande del från en annan signatur.
     fn splice(sig: &[u8], donor: &[u8], part: usize) -> Vec<u8> {
-        let mut d1 = Dec::new("VOTUM/v2/hybridsignatur", sig).unwrap();
-        let mut d2 = Dec::new("VOTUM/v2/hybridsignatur", donor).unwrap();
+        let mut d1 = Dec::new("VOTUM/v3/hybridsignatur", sig).unwrap();
+        let mut d2 = Dec::new("VOTUM/v3/hybridsignatur", donor).unwrap();
         let a = [
             d1.bytes().unwrap(),
             d1.bytes().unwrap(),
@@ -258,7 +258,7 @@ mod tests {
             d2.bytes().unwrap(),
             d2.bytes().unwrap(),
         ];
-        let mut e = Enc::new("VOTUM/v2/hybridsignatur");
+        let mut e = Enc::new("VOTUM/v3/hybridsignatur");
         for i in 0..3 {
             e = e.bytes(if i == part { b[i] } else { a[i] });
         }

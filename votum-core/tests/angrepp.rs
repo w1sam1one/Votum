@@ -1,7 +1,10 @@
 //! Tester som försöker fuska. Varje test är ett hot ur `docs/HOTMODELL.md`.
 
-use votum_core::board::{self, Report};
-use votum_core::device::{self, Ballot, Closing, Export, VotingDevice};
+mod common;
+
+use common::Disk;
+use votum_core::board::{self, Counted, Report};
+use votum_core::device::{self, Ballot, Closing, Config, Export, VotingDevice};
 use votum_core::keys::{SigningKey, VerifyingKey};
 use votum_core::kuvert::{self, BoardSecretKey, Sealed};
 use votum_core::log::Event;
@@ -16,6 +19,7 @@ struct Setup {
     device: VotingDevice,
     board: BoardSecretKey,
     stubs: Vec<Stub>,
+    _disk: Disk,
 }
 
 fn setup() -> Setup {
@@ -28,12 +32,19 @@ fn setup_with(election: Election) -> Setup {
     let board = BoardSecretKey::generate();
     let station_pub = station.verifying_key();
     let device_pub = device_key.verifying_key();
+    let board_signer = SigningKey::generate();
+    let disk = Disk::new();
     let device = VotingDevice::open(
-        election.clone(),
-        station_pub.clone(),
+        Config {
+            ballot: election.clone().sign(&board_signer),
+            board_signer: board_signer.verifying_key(),
+            station: station_pub.clone(),
+            board: board.public_key(),
+        },
         device_key,
-        board.public_key(),
-    );
+        disk.storage().unwrap(),
+    )
+    .unwrap();
     Setup {
         election,
         station,
@@ -42,6 +53,7 @@ fn setup_with(election: Election) -> Setup {
         device,
         board,
         stubs: Vec::new(),
+        _disk: disk,
     }
 }
 
@@ -65,7 +77,7 @@ impl Setup {
     }
 
     fn close_sealed(self) -> (Closing, Closed) {
-        let closing = self.device.close();
+        let closing = self.device.close().unwrap();
         (
             closing,
             Closed {
@@ -96,10 +108,13 @@ impl Closed {
         board::verify(
             &self.election,
             &self.station_pub,
-            &self.device_pub,
-            export,
+            std::slice::from_ref(&self.device_pub),
+            std::slice::from_ref(export),
             &self.stubs,
-            self.stubs.len() as u64,
+            Counted {
+                checked_off: self.stubs.len() as u64,
+                paper_ballots: export.result.ballots_total,
+            },
         )
     }
 }
@@ -185,7 +200,7 @@ fn avbruten_session_blir_notering_inte_fel() {
     let (card, stub) = tally::issue(&s.election, &s.station);
     s.stubs.push(stub);
     let session = s.device.activate(card).unwrap();
-    s.device.abandon(session);
+    s.device.abandon(session).unwrap();
     let (export, c) = s.close();
     let report = c.check(&export);
     assert!(report.ok(), "{:?}", report.errors);
@@ -448,10 +463,13 @@ fn h11_talong_utan_avprickning_upptacks() {
     let report = board::verify(
         &c.election,
         &c.station_pub,
-        &c.device_pub,
-        &export,
+        std::slice::from_ref(&c.device_pub),
+        std::slice::from_ref(&export),
         &c.stubs,
-        5,
+        Counted {
+            checked_off: 5,
+            paper_ballots: 5,
+        },
     );
     assert!(!report.ok());
 }

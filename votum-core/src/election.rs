@@ -1,6 +1,13 @@
 //! Valdefinitionen: vilket val, vilket distrikt, vilka alternativ.
+//!
+//! Valnämnden signerar definitionen före valet (beslut B18). Hashen av den
+//! ingår i korten, resultatet och kuvertet, så att en enhet med en annan
+//! valsedel varken kan starta eller ta emot kort.
 
+use crate::enc::Enc;
 use crate::error::Error;
+use crate::hash::{self, Digest};
+use crate::keys::{SigningKey, VerifyingKey};
 
 /// Ett val i ett distrikt.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,5 +58,51 @@ impl Election {
     /// Sant om alternativet finns på valsedeln.
     pub fn has_choice(&self, choice: &str) -> bool {
         self.choices.iter().any(|c| c == choice)
+    }
+
+    /// Hash av hela definitionen: val, distrikt och alternativen i ordning.
+    pub fn digest(&self) -> Digest {
+        let mut e = Enc::new("valsedel")
+            .bytes(self.election_id.as_bytes())
+            .bytes(self.district.as_bytes())
+            .u64(self.choices.len() as u64);
+        for c in &self.choices {
+            e = e.bytes(c.as_bytes());
+        }
+        hash::hash("VOTUM/v3/valsedel", &e.finish())
+    }
+
+    /// Valnämnden signerar definitionen.
+    pub fn sign(self, board: &SigningKey) -> SignedElection {
+        let sig = board.sign(&signed_message(&self));
+        SignedElection {
+            election: self,
+            sig,
+        }
+    }
+}
+
+fn signed_message(election: &Election) -> Vec<u8> {
+    Enc::new("VOTUM/v3/signerad-valsedel")
+        .bytes(&election.digest())
+        .finish()
+}
+
+/// En valdefinition med valnämndens signatur.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignedElection {
+    /// Definitionen. Får inte användas innan [`SignedElection::verify`].
+    pub election: Election,
+    /// Valnämndens hybridsignatur.
+    pub sig: Vec<u8>,
+}
+
+impl SignedElection {
+    /// Lämnar ut definitionen om valnämnden har signerat exakt den.
+    pub fn verify(&self, board: &VerifyingKey) -> Result<&Election, Error> {
+        board
+            .verify(&signed_message(&self.election), &self.sig)
+            .map_err(|_| Error::BallotNotSigned)?;
+        Ok(&self.election)
     }
 }

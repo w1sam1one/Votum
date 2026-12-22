@@ -1,4 +1,4 @@
-# VOTUM – hotmodell (v0.2)
+# VOTUM – hotmodell (v0.3)
 
 ## Vad som ska skyddas
 
@@ -43,9 +43,15 @@
 | H17 | USB-minnet läses, kopieras eller byts ut på vägen | Kuvert: ML-KEM-1024 + Classic McEliece 8192128 + ECDH P-521, AES-256-GCM i XChaCha20-Poly1305, signerat och bundet till val, distrikt och enhet | B15 |
 | H18 | Kvantdator: förfalskade signaturer, eller "spara nu, knäck senare" | ML-DSA-87 + SLH-DSA-256f + P-521 där alla krävs, ML-KEM-1024 och Classic McEliece i kuvertet, 256-bitars chiffer, SHA-512 ‖ SHA3-512 | B14, B15, B16 |
 | H19 | Fel i ett kryptobibliotek | Signaturer och nyckelutbyte vilar på tre oberoende algoritmer från olika matematiska familjer, chiffret och hashen på två | B14, B15, B16 |
+| H20 | Kopierat kort används i flera enheter i samma distrikt | Valnämnden jämför korten mellan alla enheter. Upptäcks efter stängning, stoppas inte i båset | B19 |
+| H21 | Omstart eller strömavbrott gör att använda kort fungerar igen eller att röster försvinner | Allt sparas krypterat före svar, ny nyckel varje gång, gammalt tillstånd går inte att återspela | B17 |
+| H22 | Enheten visar fel valsedel | Valsedeln är signerad av valnämnden och dess hash ingår i kort, resultat och kuvert | B18 |
+| H23 | Valsedlar läggs till eller tas bort ur urnan | Antalet i urnan räknas för hand och jämförs med antalet digitala röster | B8, B19 |
 
 ## Kända svagheter
 
+- H20 upptäcks men stoppas inte i förväg (F12).
+- Skyddet mot återspelning i H21 kräver att nyckelplatsen är en TPM. Prototypens fil räcker inte mot någon som kan skriva på hela disken.
 - H12 och H14 går att minska men inte ta bort. De är skälet till att pappret är rösten.
 - En prototyp i virtuella maskiner säger inget om fysisk säkerhet (förseglingar, transport, lagring).
 - Hotmodellen är inte granskad av någon utomstående.
