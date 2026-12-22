@@ -340,10 +340,12 @@ fn h21_nyckelplats_i_fil_overlever_omstart() {
 
 #[test]
 fn h3_disken_avslojar_varken_val_eller_kort() {
-    let mut d = district_with(&["Bo", "Ett mycket längre partinamn"]);
+    // Namnen är minst 9 bytes. Ett kortare kan dyka upp av en slump i 55 kB
+    // krypterad data.
+    let mut d = district_with(&["Kort namn", "Ett mycket längre partinamn"]);
     // Två enheter får samma antal röster men på olika alternativ. Filerna
     // ska vara lika stora, annars avslöjar storleken vad någon valde.
-    let sizes: Vec<usize> = ["Bo", "Ett mycket längre partinamn"]
+    let sizes: Vec<usize> = ["Kort namn", "Ett mycket längre partinamn"]
         .iter()
         .map(|choice| {
             let u = Unit::new();
